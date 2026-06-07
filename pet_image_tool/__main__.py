@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from .batch import discover_product_inputs
-from .comfyui import check_comfyui_endpoint, switch_workflow_template
+from .comfyui import check_comfyui_endpoint, list_comfyui_checkpoints, switch_workflow_template
 from .config import load_config
 from .service import PipelineService
 from .ui import launch_app
@@ -21,6 +21,7 @@ def main() -> None:
     parser.add_argument("--prepared-root", help="Output root for standardized input bundles")
     parser.add_argument("--init-workspace", action="store_true", help="Create missing operational folders and defaults")
     parser.add_argument("--check-comfyui", help="Check a ComfyUI base URL such as http://127.0.0.1:8188")
+    parser.add_argument("--list-comfyui-models", help="List ComfyUI checkpoints from a base URL such as http://127.0.0.1:8188")
     parser.add_argument("--use-starter-workflow", action="store_true", help="Switch config to the starter ComfyUI workflow template")
     args = parser.parse_args()
 
@@ -32,6 +33,7 @@ def main() -> None:
         and not args.prepared_root
         and not args.init_workspace
         and not args.check_comfyui
+        and not args.list_comfyui_models
         and not args.use_starter_workflow
     ):
         launch_app(config_path)
@@ -49,6 +51,13 @@ def main() -> None:
     if args.check_comfyui:
         result = check_comfyui_endpoint(args.check_comfyui)
         print(f"ok={result.ok} endpoint={result.endpoint} message={result.message}")
+        return
+
+    if args.list_comfyui_models:
+        result = list_comfyui_checkpoints(args.list_comfyui_models)
+        print(f"ok={result.ok} endpoint={result.endpoint} message={result.message}")
+        for checkpoint in result.checkpoints:
+            print(checkpoint)
         return
 
     if args.use_starter_workflow:

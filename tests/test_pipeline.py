@@ -11,7 +11,12 @@ from PIL import Image
 
 from pet_image_tool.batch import discover_product_inputs
 from pet_image_tool.bootstrap import bootstrap_workspace
-from pet_image_tool.comfyui import ComfyUIHealth, check_comfyui_endpoint, switch_workflow_template
+from pet_image_tool.comfyui import (
+    ComfyUIHealth,
+    check_comfyui_endpoint,
+    list_comfyui_checkpoints,
+    switch_workflow_template,
+)
 from pet_image_tool.prepare import PreparedInputBundle, prepare_product_folder
 from pet_image_tool.workflow_scaffold import build_starter_comfyui_template
 from pet_image_tool.archive import ArchiveService
@@ -562,6 +567,65 @@ class PipelineTestCase(unittest.TestCase):
         payload = json.loads(config_path.read_text(encoding="utf-8"))
 
         self.assertEqual(payload["workflow_template_path"], str(starter_path))
+
+    @patch("pet_image_tool.comfyui.request.urlopen")
+    def test_list_comfyui_checkpoints_reads_object_info(self, mock_urlopen) -> None:
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {
+                        "CheckpointLoaderSimple": {
+                            "input": {
+                                "required": {
+                                    "ckpt_name": [["pet-model.safetensors", "base.ckpt"], {"tooltip": "checkpoint"}]
+                                }
+                            }
+                        }
+                    }
+                ).encode("utf-8")
+
+        mock_urlopen.return_value = _Response()
+
+        result = list_comfyui_checkpoints("http://127.0.0.1:8188")
+
+        self.assertTrue(result.ok)
+        self.assertEqual(result.checkpoints, ["pet-model.safetensors", "base.ckpt"])
+
+    @patch("pet_image_tool.comfyui.request.urlopen")
+    def test_list_comfyui_checkpoints_reports_missing_models(self, mock_urlopen) -> None:
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {
+                        "CheckpointLoaderSimple": {
+                            "input": {
+                                "required": {
+                                    "ckpt_name": [[], {"tooltip": "checkpoint"}]
+                                }
+                            }
+                        }
+                    }
+                ).encode("utf-8")
+
+        mock_urlopen.return_value = _Response()
+
+        result = list_comfyui_checkpoints("http://127.0.0.1:8188")
+
+        self.assertFalse(result.ok)
+        self.assertEqual(result.checkpoints, [])
+        self.assertIn("No ComfyUI checkpoints", result.message)
 
     def test_asset_registry_supports_flat_real_world_model_and_scene_dirs(self) -> None:
         flat_models = self.root / "flat_models"

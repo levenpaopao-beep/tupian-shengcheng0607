@@ -27,9 +27,9 @@
 
 1. 先运行一键初始化，自动创建缺失目录
 2. 按你的真实路径检查 `config/app.yaml`
-2. 准备产品表 CSV
-3. 准备模特库目录和场景模板目录
-4. 每次任务准备 6 张输入图，命名固定为：
+3. 准备产品表 CSV
+4. 准备模特库目录和场景模板目录
+5. 每次任务准备 6 张输入图，命名固定为：
    - `product_front.png`
    - `product_back.png`
    - `product_side.png`
@@ -86,6 +86,12 @@ PYTHONPATH=. /Users/levenwong/.cache/codex-runtimes/codex-primary-runtime/depend
 
 ```bash
 ./.venv/bin/python -m pet_image_tool --check-comfyui "http://127.0.0.1:8188"
+```
+
+检查 ComfyUI 是否已经装入 checkpoint：
+
+```bash
+./.venv/bin/python -m pet_image_tool --list-comfyui-models "http://127.0.0.1:8188"
 ```
 
 ## 切到 Starter 工作流
@@ -175,7 +181,7 @@ batch_root/
 3. 把 `config/app.yaml` 里的 `workflow_template_path` 改成这个 starter 文件，或者把 starter 内容复制到你自己的工作流模板里
 4. 如果要直接切换，把当前模板里的 `engine_mode` 设为 `comfyui_http`
 5. 把 `prompt_template` 换成你实际工作流的节点输入结构
-4. 保留这些占位符供程序注入：
+6. 保留这些占位符供程序注入：
    - `{{input.product_front}}`
    - `{{input.product_back}}`
    - `{{input.product_side}}`
