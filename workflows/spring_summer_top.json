@@ -1,0 +1,36 @@
+{
+  "workflow_id": "spring-summer-top",
+  "engine_mode": "mock-comfyui",
+  "endpoint": "http://127.0.0.1:8188/prompt",
+  "supported_subcategories": [
+    "春夏T恤",
+    "马甲"
+  ],
+  "required_inputs": [
+    "product_front",
+    "product_back",
+    "product_side",
+    "model_front",
+    "model_back",
+    "model_side"
+  ],
+  "view_map": {
+    "front": "model_front",
+    "back": "model_back"
+  },
+  "prompt_template": {
+    "10": {
+      "inputs": {
+        "product_image": "{{input.product_front}}",
+        "scene_image": "{{scene.background}}"
+      }
+    },
+    "11": {
+      "inputs": {
+        "model_image": "{{model.reference}}",
+        "scene_name": "{{job.scene_id}}",
+        "product_name": "{{job.product_name}}"
+      }
+    }
+  }
+}

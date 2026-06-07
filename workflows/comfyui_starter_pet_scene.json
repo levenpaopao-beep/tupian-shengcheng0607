@@ -1,0 +1,129 @@
+{
+  "workflow_id": "comfyui-starter-pet-scene",
+  "engine_mode": "comfyui_http",
+  "endpoint": "http://127.0.0.1:8188/prompt",
+  "starter_only": true,
+  "description": "Self-generated starter ComfyUI API workflow scaffold for pet apparel scene generation.",
+  "supported_subcategories": [
+    "春夏T恤",
+    "马甲"
+  ],
+  "required_inputs": [
+    "product_front",
+    "product_back",
+    "product_side",
+    "model_front",
+    "model_back",
+    "model_side"
+  ],
+  "prompt_template": {
+    "3": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "REPLACE_WITH_YOUR_CHECKPOINT.safetensors"
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "pet apparel ecommerce scene, {{job.product_name}}, {{job.scene_id}}, use the scene image as background reference, use the model image as pet appearance reference, keep clothing details faithful to the product image",
+        "clip": [
+          "3",
+          1
+        ]
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "blurry, deformed, extra limbs, wrong clothing details, wrong breed, bad anatomy",
+        "clip": [
+          "3",
+          1
+        ]
+      }
+    },
+    "10": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{input.product_front}}"
+      }
+    },
+    "11": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{model.reference}}"
+      }
+    },
+    "12": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{scene.background}}"
+      }
+    },
+    "20": {
+      "class_type": "EmptyLatentImage",
+      "inputs": {
+        "width": 1024,
+        "height": 1024,
+        "batch_size": 1
+      }
+    },
+    "21": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 20260606,
+        "steps": 28,
+        "cfg": 6.5,
+        "sampler_name": "euler",
+        "scheduler": "normal",
+        "denoise": 0.82,
+        "model": [
+          "3",
+          0
+        ],
+        "positive": [
+          "6",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "latent_image": [
+          "20",
+          0
+        ]
+      }
+    },
+    "22": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "21",
+          0
+        ],
+        "vae": [
+          "3",
+          2
+        ]
+      }
+    },
+    "23": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "pet_scene_starter",
+        "images": [
+          "22",
+          0
+        ]
+      }
+    }
+  },
+  "notes": [
+    "This starter scaffold is intentionally conservative and uses common ComfyUI node types.",
+    "LoadImage nodes 10/11/12 establish the placeholder contract for product, model, and scene references.",
+    "The default graph will queue on a plain ComfyUI server, but real production quality usually needs custom reference-control nodes.",
+    "Replace the checkpoint name and extend the graph with your installed IPAdapter / reference nodes as needed."
+  ]
+}

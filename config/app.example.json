@@ -1,0 +1,10 @@
+{
+  "general_rules_path": "/path/to/出图场景和模特定义.md",
+  "pipeline_rules_path": "/path/to/宠物服装电商图文AI自动化出图优化需求文档.md",
+  "product_data_path": "/path/to/全部数据-无图版.csv",
+  "model_library_path": "/path/to/模特库",
+  "scene_library_path": "/path/to/推荐场景",
+  "output_root": "/path/to/ai 模特出图",
+  "log_root": "/path/to/产品图片生成/logs",
+  "workflow_template_path": "/path/to/产品图片生成/workflows/spring_summer_top.json"
+}

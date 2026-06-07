@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+from .archive import ArchiveService
+from .compliance import ComplianceValidator
+from .models import AssetIndex, ProductRecord, RenderJob, RuleSet
+
+
+class JobPlanner:
+    def __init__(self) -> None:
+        self.archive = ArchiveService()
+        self.validator = ComplianceValidator()
+
+    def plan(self, product: ProductRecord, rules: RuleSet, assets: AssetIndex, output_root: Path) -> list[RenderJob]:
+        category_rule = rules.category_rules.get(product.subcategory)
+        if category_rule is None:
+            raise ValueError(f"Rule missing for subcategory: {product.subcategory}")
+
+        chosen_model = self._select_model(product, category_rule.preferred_breeds, rules, assets)
+        jobs: list[RenderJob] = []
+        for rule_scene_name in category_rule.scene_names:
+            scene_name = self._resolve_scene_name(rule_scene_name, assets)
+            validation = self.validator.validate(product, rules, chosen_model.species, chosen_model.breed, rule_scene_name)
+            if not validation.passed:
+                raise ValueError("; ".join(validation.reasons))
+            jobs.append(
+                RenderJob(
+                    job_id=str(uuid.uuid4()),
+                    product_id=product.product_id,
+                    product_name=product.product_name,
+                    category=product.category,
+                    subcategory=product.subcategory,
+                    scene_id=scene_name,
+                    model_id=chosen_model.model_id,
+                    model_species=chosen_model.species,
+                    model_breed=chosen_model.breed,
+                    view="front",
+                    input_images=assets.input_images,
+                    locked_params={
+                        "workflow_mode": "comfyui-template",
+                        "style": product.style,
+                        "scene": scene_name,
+                        "rule_scene": rule_scene_name,
+                        "scene_background": str(assets.scenes_by_name[scene_name].background_image),
+                        "model_reference": str(chosen_model.reference_image),
+                    },
+                    output_path=self.archive.build_output_path(output_root, product.product_name, chosen_model.breed, suffix=scene_name),
+                )
+            )
+        return jobs
+
+    @staticmethod
+    def _select_model(product: ProductRecord, preferred_breeds: list[str], rules: RuleSet, assets: AssetIndex):
+        candidate_breeds = preferred_breeds or rules.dog_priority
+        for breed in candidate_breeds:
+            models = assets.models_by_breed.get(breed)
+            if models:
+                return models[0]
+        raise ValueError(f"No available model for product {product.product_id}")
+
+    @staticmethod
+    def _resolve_scene_name(rule_scene_name: str, assets: AssetIndex) -> str:
+        if rule_scene_name in assets.scenes_by_name:
+            return rule_scene_name
+        scene_aliases = {
+            "秋日街头": ["户外街景"],
+            "室内衣帽间": ["影棚纯色", "室内卧室"],
+            "阳台绿植": ["影棚纯色"],
+            "沙滩度假": ["户外街景"],
+        }
+        for candidate in scene_aliases.get(rule_scene_name, []):
+            if candidate in assets.scenes_by_name:
+                return candidate
+        available = sorted(assets.scenes_by_name)
+        if not available:
+            raise ValueError(f"No scene assets available for {rule_scene_name}")
+        return available[0]
