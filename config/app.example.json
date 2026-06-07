@@ -6,5 +6,7 @@
   "scene_library_path": "/path/to/推荐场景",
   "output_root": "/path/to/ai 模特出图",
   "log_root": "/path/to/产品图片生成/logs",
-  "workflow_template_path": "/path/to/产品图片生成/workflows/spring_summer_top.json"
+  "workflow_template_path": "/path/to/产品图片生成/workflows/spring_summer_top.json",
+  "prompt_template_path": "/path/to/产品图片生成/全局Prompt模板.md",
+  "anchor_rules_path": "/path/to/产品图片生成/正反面锚定标准.md"
 }

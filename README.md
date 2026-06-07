@@ -7,11 +7,22 @@
 - 规则 Markdown 解析与缓存
 - CSV 产品表读取与缓存
 - 模特库 / 场景库 / 6 张输入图索引
+- 模特风格解析库 / 场景风格解析库 JSON 注入
+- 本地资产解析库 JSON 生成 / 补齐
 - 合规拦截规则
+- 正面 / 背面 / 侧面三视角任务编排与锚定规则注入
+- 手动选择模特和场景，支持场景库内任意场景强制生成
+- 单产品 / 批量预检报告
+- 输出图 QA 扫描与人工审核清单
+- 输出图与产品参考图本地相似度检测
+- 网页审核队列，支持通过 / 返修 / 重出状态写回
+- 重出队列执行，按审核清单中的 `regenerate` 项单独重跑
+- OpenAI Image API 编辑工作流适配器
 - 首个 `ComfyUI HTTP` 工作流模板契约
 - 串行执行与单次重试熔断
 - SQLite 运行日志
 - PySide6 桌面界面骨架
+- 本地网页版操作台
 - 批量产品文件夹扫描与命令行执行入口
 - 一键初始化工作区目录
 
@@ -52,7 +63,7 @@
 ## 测试
 
 ```bash
-PYTHONPATH=. /Users/levenwong/.cache/codex-runtimes/codex-primary-runtime/dependencies/python/bin/python3 -m unittest tests.test_pipeline -v
+PYTHONPATH=. ./.venv/bin/python -m pytest tests/test_pipeline.py tests/test_web_app.py -q
 ```
 
 ## 启动桌面界面
@@ -62,6 +73,31 @@ PYTHONPATH=. /Users/levenwong/.cache/codex-runtimes/codex-primary-runtime/depend
 ```bash
 ./.venv/bin/python -m pet_image_tool --ui
 ```
+
+## 启动网页版界面
+
+网页版界面使用本地 HTTP 服务，不联网、不上传素材，继续读取 `config/app.yaml` 里的模特库、场景库、工作流和输出目录。
+
+```bash
+./.venv/bin/python -m pet_image_tool --web --web-port 8765
+```
+
+打开：
+
+```text
+http://127.0.0.1:8765/
+```
+
+网页里可以：
+
+- 填入产品根目录并扫描产品文件夹
+- 查看 `product_front / product_back / product_side / model_front / model_back / model_side` 是否齐全
+- 从本地模特库单选模特
+- 从本地场景库多选场景，所有场景都可手动选择并强制生成
+- 点击开始生成，调用现有本地批量出图流程
+- 点击生成审核清单，扫描输出图并标记待人工审核或需重出
+- 在审核队列中逐图标记通过、返修或重出，状态写回 `review_manifest.json`
+- 点击执行重出队列，只重新提交被标记为重出的输出项
 
 ## 一键初始化
 
@@ -80,6 +116,56 @@ PYTHONPATH=. /Users/levenwong/.cache/codex-runtimes/codex-primary-runtime/depend
 ./.venv/bin/python -m pet_image_tool --init-workspace
 ```
 
+## 生成或补齐资产解析库
+
+低频建库时可扫描当前配置中的模特库和场景库，生成或补齐：
+
+- `模特风格解析库.json`
+- `场景风格解析库.json`
+
+已有条目会保留，只给缺失资产追加默认 Prompt 和稳定性约束。
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --build-asset-libraries
+```
+
+## 新建 / 删除场景和模特预设
+
+新建场景预设时，传入一张或多张场景参考图。程序会在场景库下创建同名目录，写入 `manifest.json`、背景图副本和 `thumbnail.png`，并生成只描述场景环境的 Prompt。
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --add-scene "新中式客厅" \
+  --scene-category "室内" \
+  --scene-note "浅木地板、米白墙面、柔和窗光" \
+  --scene-image "/path/to/scene.jpg"
+
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --delete-scene "新中式客厅"
+```
+
+新建模特预设时，传入模特参考图和品种信息。程序会在模特库下创建 `物种/品种/模特名/`，写入 `manifest.json`、`reference.png` 和 `thumbnail.png`，并生成固定身份 Prompt。
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --add-model "奶油贵宾固定模特" \
+  --model-species "dog" \
+  --model-breed "贵宾" \
+  --model-note "奶油色卷毛，正面五官清晰" \
+  --model-image "/path/to/model.jpg"
+
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --delete-model "奶油贵宾固定模特"
+```
+
+桌面界面也提供 `新建场景`、`删除场景`、`新建模特`、`删除模特` 按钮。删除会同步移除对应本地预设目录、manifest 和图片副本。
+
 ## 检测 ComfyUI
 
 如果你已经在本机启动了 ComfyUI，可以先检测：
@@ -92,6 +178,16 @@ PYTHONPATH=. /Users/levenwong/.cache/codex-runtimes/codex-primary-runtime/depend
 
 ```bash
 ./.venv/bin/python -m pet_image_tool --list-comfyui-models "http://127.0.0.1:8188"
+```
+
+也可以直接做生产就绪检查。它会同时核对配置、产品输入图、工作流、模特库、场景库、任务数量和当前引擎预检：
+
+```bash
+PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --readiness-check \
+  --product "彩虹流苏小背心" \
+  --input-root "sample_inputs/彩虹流苏小背心"
 ```
 
 当前验证过的 checkpoint 放置位置：
@@ -121,6 +217,32 @@ curl -L --continue-at - \
 - `检测 ComfyUI`
 - `切到 Starter 工作流`
 
+## 切到 OpenAI Image 工作流
+
+如果要使用 OpenAI Image API 编辑接口，而不是 ComfyUI，可以切到内置模板：
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --use-openai-image-workflow
+```
+
+运行前需要设置：
+
+```bash
+export OPENAI_API_KEY="你的 API Key"
+```
+
+如果没有设置 API key，预检和批量执行会提前拦截，不会逐任务重复调用。
+
+模板位置：
+
+```text
+workflows/openai_image_edit_pet_scene.json
+```
+
+该模板会把当前视角产品图、当前视角模特图、场景图和模特参考图作为参考图片发送给 Image API，并复用本地规则、Prompt、正反面锚定、日志、审核和重出队列。
+
 ## 命令行单跑
 
 ```bash
@@ -128,6 +250,16 @@ curl -L --continue-at - \
   --config config/app.yaml \
   --product "彩虹流苏小背心" \
   --input-root "sample_inputs/彩虹流苏小背心"
+```
+
+真实工作流首次验证时建议先只跑 1 张，确认引擎、输出目录和审核清单都正常：
+
+```bash
+PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --product "彩虹流苏小背心" \
+  --input-root "sample_inputs/彩虹流苏小背心" \
+  --max-jobs 1
 ```
 
 ## 先整理原始产品图
@@ -178,6 +310,75 @@ batch_root/
   --batch-root "/path/to/batch_root"
 ```
 
+## 输出审核清单
+
+出图后可扫描运行日志中的输出路径，生成 `logs/review_manifest.json`。清单会检查输出文件是否存在、图片是否可读取、尺寸是否达到阈值，并可按当前视角产品参考图计算本地相似度，把结果分成 `pending_review` 和 `needs_regeneration`。
+网页操作台会读取同一份清单，并支持把单张图写回为 `approved`、`revision` 或 `regenerate`。
+被标记为 `regenerate` 的条目可以单独重跑，系统会根据清单里的产品、模特、场景、视角和输入目录还原任务。
+如果本机已安装视觉分类依赖，可额外启用正面 / 背面 / 侧面视觉锚定检查。该检查会把生成图识别为 `model front/back/side`，与当前任务视角不一致时标记为需重出。
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --audit-outputs
+```
+
+如果需要调整尺寸阈值：
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --audit-outputs \
+  --min-output-width 1024 \
+  --min-output-height 1024 \
+  --min-product-similarity 0.45
+```
+
+启用视觉锚定检查：
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --audit-outputs \
+  --audit-view-anchors
+```
+
+导出给运营复核的 CSV：
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --export-review-csv
+```
+
+执行重出队列：
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --regenerate-review-items
+```
+
+默认只重跑人工标记为 `regenerate` 的条目。如果要把自动审核判定为 `needs_regeneration` 的条目也一起重跑：
+
+先预览将要重出的范围：
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --preview-review-regeneration \
+  --include-auto-failed-review-items
+```
+
+确认范围后执行：
+
+```bash
+./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --regenerate-review-items \
+  --include-auto-failed-review-items
+```
+
 ## 桌面界面批跑
 
 在桌面界面中：
@@ -201,10 +402,37 @@ batch_root/
    - `{{input.product_front}}`
    - `{{input.product_back}}`
    - `{{input.product_side}}`
+   - `{{input.product_view}}`
+   - `{{input.model_front}}`
+   - `{{input.model_back}}`
+   - `{{input.model_side}}`
+   - `{{input.model_view}}`
    - `{{model.reference}}`
+   - `{{model.prompt}}`
+   - `{{model.constraints}}`
    - `{{scene.background}}`
+   - `{{scene.prompt}}`
+   - `{{scene.constraints}}`
    - `{{job.scene_id}}`
    - `{{job.product_name}}`
+   - `{{job.view}}`
+   - `{{prompt.positive}}`
+   - `{{prompt.negative}}`
+   - `{{anchor.rules}}`
+
+## 切换到 OpenAI Image API
+
+另一种引擎模式是：
+
+```json
+{
+  "engine_mode": "openai_image_edit",
+  "endpoint": "https://api.openai.com/v1/images/edits",
+  "model": "gpt-image-1"
+}
+```
+
+可参考 [workflows/openai_image_edit_pet_scene.json](/Users/levenwong/Documents/产品图片生成/workflows/openai_image_edit_pet_scene.json)。
 
 ### Starter 模板说明
 

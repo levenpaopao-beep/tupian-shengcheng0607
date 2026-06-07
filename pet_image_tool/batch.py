@@ -25,7 +25,5 @@ def discover_product_inputs(batch_root: Path) -> list[ProductInputBundle]:
     for child in sorted(batch_root.iterdir()):
         if not child.is_dir():
             continue
-        present = {item.name for item in child.iterdir() if item.is_file()}
-        if REQUIRED_INPUTS.issubset(present):
-            bundles.append(ProductInputBundle(product_name=child.name, input_root=child))
+        bundles.append(ProductInputBundle(product_name=child.name, input_root=child))
     return bundles

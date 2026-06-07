@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>宠物服装 AI 出图工具</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <header class="topbar">
+        <div>
+          <h1>宠物服装 AI 出图工具</h1>
+          <p id="configSummary">正在读取本地素材库...</p>
+        </div>
+        <div class="root-picker">
+          <input id="productRoot" type="text" value="/Users/levenwong/Downloads/产品白底图" placeholder="/Users/levenwong/Downloads/产品白底图" />
+          <button id="scanButton">扫描产品根目录</button>
+        </div>
+      </header>
+
+      <section class="workspace">
+        <section class="panel product-panel">
+          <div class="panel-header">
+            <div>
+              <h2>产品图片识别</h2>
+              <span id="productCount">未扫描</span>
+            </div>
+            <button id="rescanButton" class="ghost">重新扫描</button>
+          </div>
+          <div id="products" class="product-list empty">请选择产品根目录</div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>选择宠物模特</h2>
+              <span>单选，本地模特库</span>
+            </div>
+          </div>
+          <div id="models" class="asset-grid"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div>
+              <h2>选择出图场景</h2>
+              <span>全部可选，手动选择即强制生成</span>
+            </div>
+            <button id="selectAllScenes" class="ghost">全选</button>
+          </div>
+          <div id="scenes" class="scene-list"></div>
+        </section>
+      </section>
+
+      <section id="reviewQueue" class="review-queue">
+        <div class="review-toolbar">
+          <div>
+            <strong>输出审核</strong>
+            <span id="reviewSummary">未生成审核清单</span>
+          </div>
+          <div class="review-actions">
+            <span id="reviewManifest"></span>
+            <label class="review-toggle">
+              <input id="auditViewAnchors" type="checkbox" />
+              <span>视角锚定</span>
+            </label>
+            <label class="review-toggle">
+              <input id="includeAutoFailed" type="checkbox" />
+              <span>自动失败</span>
+            </label>
+            <button id="auditButton" class="ghost">生成清单</button>
+            <button id="regenerateButton" class="ghost">重出队列</button>
+          </div>
+        </div>
+        <div id="reviewItems" class="review-items"></div>
+      </section>
+
+      <footer class="runbar">
+        <button id="runButton" class="primary">开始生成图片</button>
+        <div class="progress-block">
+          <div class="progress-track"><div id="progressFill"></div></div>
+          <div id="statusText">待开始</div>
+        </div>
+        <button id="stopButton" class="danger">停止任务</button>
+      </footer>
+
+      <section id="summary" class="summary"></section>
+    </main>
+
+    <div id="lightbox" class="lightbox hidden">
+      <button id="closeLightbox">关闭</button>
+      <img id="lightboxImage" alt="" />
+      <strong id="lightboxTitle"></strong>
+    </div>
+
+    <script src="/static/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,29 @@
+{
+  "workflow_id": "openai-image-edit-pet-scene",
+  "engine_mode": "openai_image_edit",
+  "endpoint": "https://api.openai.com/v1/images/edits",
+  "model": "gpt-image-1",
+  "size": "1024x1024",
+  "timeout_seconds": 180,
+  "supported_subcategories": [
+    "春夏T恤",
+    "马甲"
+  ],
+  "views": [
+    "front",
+    "back",
+    "side"
+  ],
+  "images": [
+    "{{input.product_view}}",
+    "{{input.model_view}}",
+    "{{scene.background}}",
+    "{{model.reference}}"
+  ],
+  "prompt_template": "{{prompt.positive}}\n\nCreate a commercial ecommerce pet apparel image for {{job.product_name}}. View: {{job.view}}. Product category: {{job.subcategory}}. Use the current product reference image and current model reference image. Keep the clothing silhouette, color, fabric texture, front/back/side details, trim, pattern, and fit consistent with the reference. Model: {{job.model_breed}}, {{model.prompt}}. Model constraints: {{model.constraints}}. Scene: {{job.scene_id}}, {{scene.prompt}}. Scene constraints: {{scene.constraints}}. Lighting: {{rule.light}}. Background elements: {{rule.elements}}. Style: {{rule.style}}. Product focus: {{rule.focus}}. Rules: {{rule.constraints}}. Anchor rules: {{anchor.rules}}.\n\nNegative constraints: {{prompt.negative}}",
+  "notes": [
+    "Requires OPENAI_API_KEY unless api_key is supplied in the workflow file.",
+    "The adapter sends product/model/scene references as multipart image inputs to the configured image edit endpoint.",
+    "Keep image generation low-frequency and use local planning, prompt assembly, compliance, logging, audit, and retry logic for batch control."
+  ]
+}

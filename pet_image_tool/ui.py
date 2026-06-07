@@ -4,6 +4,7 @@ from pathlib import Path
 
 from .comfyui import check_comfyui_endpoint, switch_workflow_template
 from .config import load_config, save_config
+from .models import RenderSelection
 from .service import PipelineService
 
 try:
@@ -13,6 +14,7 @@ try:
         QFormLayout,
         QHBoxLayout,
         QLabel,
+        QComboBox,
         QLineEdit,
         QMainWindow,
         QMessageBox,
@@ -27,6 +29,7 @@ except ImportError:  # pragma: no cover - dependency install may be pending on f
     QFormLayout = object
     QHBoxLayout = object
     QLabel = object
+    QComboBox = object
     QLineEdit = object
     QMainWindow = object
     QMessageBox = object
@@ -34,6 +37,14 @@ except ImportError:  # pragma: no cover - dependency install may be pending on f
     QPlainTextEdit = object
     QVBoxLayout = object
     QWidget = object
+
+
+def build_render_selection(model_breed: str, scene_names: str) -> RenderSelection | None:
+    breed = model_breed.strip()
+    scenes = [scene.strip() for scene in scene_names.replace("，", ",").split(",") if scene.strip()]
+    if not breed and not scenes:
+        return None
+    return RenderSelection(model_breed=breed, scene_names=scenes)
 
 
 class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 runtime
@@ -54,6 +65,7 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
         layout = QVBoxLayout(central)
 
         self.fields: dict[str, QLineEdit] = {}
+        self.combo_fields: dict[str, QComboBox] = {}
         form_layout = QFormLayout()
         for key, label in [
             ("general_rules_path", "规则文档 1"),
@@ -62,6 +74,8 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
             ("model_library_path", "模特库"),
             ("scene_library_path", "场景库"),
             ("workflow_template_path", "工作流模板"),
+            ("prompt_template_path", "全局 Prompt 模板"),
+            ("anchor_rules_path", "正反面锚定标准"),
             ("output_root", "输出目录"),
             ("log_root", "日志目录"),
             ("raw_input_root", "原始产品图目录"),
@@ -81,6 +95,46 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
             wrapper.setLayout(row)
             form_layout.addRow(QLabel(label), wrapper)
             self.fields[key] = entry
+        self.preset_fields: dict[str, QLineEdit] = {}
+        for key, label in [
+            ("scene_name", "新场景名称"),
+            ("scene_category", "新场景分类"),
+            ("scene_note", "新场景备注"),
+            ("scene_default_model", "新场景默认模特"),
+            ("scene_images", "新场景参考图"),
+            ("delete_scene_name", "删除场景名称"),
+            ("model_name", "新模特名称"),
+            ("model_species", "新模特物种 dog/cat"),
+            ("model_breed", "新模特品种"),
+            ("model_note", "新模特备注"),
+            ("model_image", "新模特参考图"),
+            ("delete_model_name", "删除模特名称"),
+        ]:
+            row = QHBoxLayout()
+            entry = QLineEdit()
+            if key == "model_species":
+                entry.setText("dog")
+            row.addWidget(entry)
+            if key == "scene_images":
+                button = QPushButton("选择图片")
+                button.clicked.connect(lambda _checked=False, target=entry: self._choose_files(target))
+                row.addWidget(button)
+            if key == "model_image":
+                button = QPushButton("选择图片")
+                button.clicked.connect(lambda _checked=False, target=entry: self._choose_file(target))
+                row.addWidget(button)
+            wrapper = QWidget()
+            wrapper.setLayout(row)
+            form_layout.addRow(QLabel(label), wrapper)
+            self.preset_fields[key] = entry
+        for key, label in [
+            ("manual_model_breed", "手动模特品种"),
+            ("manual_scene_names", "手动场景名称"),
+        ]:
+            combo = QComboBox()
+            combo.setEditable(True)
+            form_layout.addRow(QLabel(label), combo)
+            self.combo_fields[key] = combo
         layout.addLayout(form_layout)
 
         controls = QHBoxLayout()
@@ -99,6 +153,21 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
         self.preview_button = QPushButton("预检任务")
         self.preview_button.clicked.connect(self._preview_jobs)
         controls.addWidget(self.preview_button)
+        self.refresh_options_button = QPushButton("刷新选项")
+        self.refresh_options_button.clicked.connect(self._refresh_selection_options)
+        controls.addWidget(self.refresh_options_button)
+        self.create_scene_button = QPushButton("新建场景")
+        self.create_scene_button.clicked.connect(self._create_scene_preset)
+        controls.addWidget(self.create_scene_button)
+        self.delete_scene_button = QPushButton("删除场景")
+        self.delete_scene_button.clicked.connect(self._delete_scene_preset)
+        controls.addWidget(self.delete_scene_button)
+        self.create_model_button = QPushButton("新建模特")
+        self.create_model_button.clicked.connect(self._create_model_preset)
+        controls.addWidget(self.create_model_button)
+        self.delete_model_button = QPushButton("删除模特")
+        self.delete_model_button.clicked.connect(self._delete_model_preset)
+        controls.addWidget(self.delete_model_button)
         self.run_button = QPushButton("执行出图")
         self.run_button.clicked.connect(self._run_jobs)
         controls.addWidget(self.run_button)
@@ -120,6 +189,16 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
         if path:
             target.setText(path)
 
+    def _choose_file(self, target: QLineEdit) -> None:
+        path, _selected_filter = QFileDialog.getOpenFileName(self, "选择图片", "", "Images (*.png *.jpg *.jpeg *.webp)")
+        if path:
+            target.setText(path)
+
+    def _choose_files(self, target: QLineEdit) -> None:
+        paths, _selected_filter = QFileDialog.getOpenFileNames(self, "选择图片", "", "Images (*.png *.jpg *.jpeg *.webp)")
+        if paths:
+            target.setText(";".join(paths))
+
     def _load_from_disk(self) -> None:
         config = load_config(self.config_path)
         self.fields["general_rules_path"].setText(str(config.general_rules_path))
@@ -128,6 +207,10 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
         self.fields["model_library_path"].setText(str(config.model_library_path))
         self.fields["scene_library_path"].setText(str(config.scene_library_path))
         self.fields["workflow_template_path"].setText(str(config.workflow_template_path))
+        if config.prompt_template_path is not None:
+            self.fields["prompt_template_path"].setText(str(config.prompt_template_path))
+        if config.anchor_rules_path is not None:
+            self.fields["anchor_rules_path"].setText(str(config.anchor_rules_path))
         self.fields["output_root"].setText(str(config.output_root))
         self.fields["log_root"].setText(str(config.log_root))
 
@@ -177,15 +260,98 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
 
     def _preview_jobs(self) -> None:
         config = self._build_config()
-        jobs = self.service.plan_jobs(config, Path(self.fields["input_root"].text()), self.fields["product_id"].text())
-        self._append_status(f"预检完成，共 {len(jobs)} 个任务")
-        for job in jobs:
-            self._append_status(f"- {job.scene_id} -> {job.model_breed} -> {job.output_path}")
+        report = self.service.preflight(
+            config,
+            Path(self.fields["input_root"].text()),
+            self.fields["product_id"].text(),
+            selection=self._build_selection(),
+        )
+        self._append_status(self.service.format_preflight_report(report))
+
+    def _refresh_selection_options(self) -> None:
+        try:
+            config = self._build_config()
+            options = self.service.list_selection_options(config, Path(self.fields["input_root"].text()))
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "刷新失败", str(exc))
+            self._append_status(f"刷新选项失败: {exc}")
+            return
+        self._set_combo_items("manual_model_breed", options.model_breeds)
+        self._set_combo_items("manual_scene_names", options.scenes)
+        self._append_status(f"已刷新选项: 模特 {len(options.model_breeds)} 个, 场景 {len(options.scenes)} 个")
+
+    def _create_scene_preset(self) -> None:
+        try:
+            config = self._build_config()
+            image_paths = [Path(path) for path in self.preset_fields["scene_images"].text().split(";") if path.strip()]
+            preset = self.service.create_scene_preset(
+                config,
+                scene_name=self.preset_fields["scene_name"].text(),
+                category=self.preset_fields["scene_category"].text(),
+                note=self.preset_fields["scene_note"].text(),
+                image_paths=image_paths,
+                default_model_breed=self.preset_fields["scene_default_model"].text().strip(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "新建场景失败", str(exc))
+            self._append_status(f"新建场景失败: {exc}")
+            return
+        self._append_status(f"已新建场景: {preset.scene_id}")
+        self._append_status(f"场景 Prompt: {preset.positive_prompt}")
+        self._refresh_selection_options()
+
+    def _delete_scene_preset(self) -> None:
+        try:
+            config = self._build_config()
+            scene_name = self.preset_fields["delete_scene_name"].text().strip()
+            deleted = self.service.delete_scene_preset(config, scene_name)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "删除场景失败", str(exc))
+            self._append_status(f"删除场景失败: {exc}")
+            return
+        self._append_status(f"删除场景: {scene_name} -> {deleted}")
+        self._refresh_selection_options()
+
+    def _create_model_preset(self) -> None:
+        try:
+            config = self._build_config()
+            preset = self.service.create_model_preset(
+                config,
+                model_name=self.preset_fields["model_name"].text(),
+                species=self.preset_fields["model_species"].text(),
+                breed=self.preset_fields["model_breed"].text(),
+                note=self.preset_fields["model_note"].text(),
+                reference_image=Path(self.preset_fields["model_image"].text()),
+            )
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "新建模特失败", str(exc))
+            self._append_status(f"新建模特失败: {exc}")
+            return
+        self._append_status(f"已新建模特: {preset.model_id}")
+        self._append_status(f"模特 Prompt: {preset.positive_prompt}")
+        self._refresh_selection_options()
+
+    def _delete_model_preset(self) -> None:
+        try:
+            config = self._build_config()
+            model_name = self.preset_fields["delete_model_name"].text().strip()
+            deleted = self.service.delete_model_preset(config, model_name)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "删除模特失败", str(exc))
+            self._append_status(f"删除模特失败: {exc}")
+            return
+        self._append_status(f"删除模特: {model_name} -> {deleted}")
+        self._refresh_selection_options()
 
     def _run_jobs(self) -> None:
         try:
             config = self._build_config()
-            summary = self.service.run(config, Path(self.fields["input_root"].text()), self.fields["product_id"].text())
+            summary = self.service.run(
+                config,
+                Path(self.fields["input_root"].text()),
+                self.fields["product_id"].text(),
+                selection=self._build_selection(),
+            )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "执行失败", str(exc))
             self._append_status(f"执行失败: {exc}")
@@ -196,7 +362,11 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
     def _run_batch_jobs(self) -> None:
         try:
             config = self._build_config()
-            summary = self.service.run_batch(config, Path(self.fields["batch_root"].text()))
+            summary = self.service.run_batch(
+                config,
+                Path(self.fields["batch_root"].text()),
+                selection=self._build_selection(),
+            )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "批量执行失败", str(exc))
             self._append_status(f"批量执行失败: {exc}")
@@ -229,7 +399,28 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
             output_root=Path(self.fields["output_root"].text()),
             log_root=Path(self.fields["log_root"].text()),
             workflow_template_path=Path(self.fields["workflow_template_path"].text()),
+            prompt_template_path=Path(self.fields["prompt_template_path"].text()),
+            anchor_rules_path=Path(self.fields["anchor_rules_path"].text()),
         )
+
+    def _build_selection(self) -> RenderSelection | None:
+        return build_render_selection(
+            self.combo_fields["manual_model_breed"].currentText(),
+            self.combo_fields["manual_scene_names"].currentText(),
+        )
+
+    def _set_combo_items(self, key: str, values: list[str]) -> None:
+        combo = self.combo_fields[key]
+        current = combo.currentText()
+        combo.clear()
+        combo.addItem("")
+        combo.addItems(values)
+        if current:
+            index = combo.findText(current)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+            else:
+                combo.setEditText(current)
 
     def _append_status(self, text: str) -> None:
         self.status_box.appendPlainText(text)

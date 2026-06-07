@@ -12,6 +12,7 @@ def build_starter_comfyui_template() -> dict:
         "starter_only": True,
         "description": "Self-generated starter ComfyUI API workflow scaffold for pet apparel scene generation.",
         "supported_subcategories": ["春夏T恤", "马甲"],
+        "views": ["front", "back", "side"],
         "required_inputs": [
             "product_front",
             "product_back",
@@ -31,10 +32,14 @@ def build_starter_comfyui_template() -> dict:
                 "class_type": "CLIPTextEncode",
                 "inputs": {
                     "text": (
-                        "commercial ecommerce pet apparel photo, one {{job.model_breed}} dog model wearing {{job.product_name}}, "
+                        "{{prompt.positive}}\n\n"
+                        "commercial ecommerce pet apparel photo, {{job.view}} view, one {{job.model_breed}} dog model wearing {{job.product_name}}, "
                         "{{job.subcategory}}, scene: {{rule.scene}}, mapped asset scene: {{job.scene_id}}, "
+                        "model library prompt: {{model.prompt}}, model constraints: {{model.constraints}}, "
+                        "scene library prompt: {{scene.prompt}}, scene constraints: {{scene.constraints}}, "
                         "lighting: {{rule.light}}, props and background: {{rule.elements}}, visual style: {{rule.style}}, "
                         "product focus: {{rule.focus}}, constraints: {{rule.constraints}}, "
+                        "front/back/side anchor rules: {{anchor.rules}}, "
                         "preserve the dog pose, body shape, facial identity, fur color, garment silhouette, rainbow fringe vest details, "
                         "sharp product texture, natural fit, realistic shadows, clean composition, ecommerce catalog quality"
                     ),
@@ -44,20 +49,20 @@ def build_starter_comfyui_template() -> dict:
             "7": {
                 "class_type": "CLIPTextEncode",
                 "inputs": {
-                    "text": "blurry, deformed, extra limbs, wrong clothing details, wrong breed, bad anatomy",
+                    "text": "{{prompt.negative}}, blurry, deformed, extra limbs, wrong clothing details, wrong breed, bad anatomy",
                     "clip": ["3", 1],
                 },
             },
             "10": {
                 "class_type": "LoadImage",
                 "inputs": {
-                    "image": "{{input.product_front}}",
+                    "image": "{{input.product_view}}",
                 },
             },
             "11": {
                 "class_type": "LoadImage",
                 "inputs": {
-                    "image": "{{model.reference}}",
+                    "image": "{{input.model_view}}",
                 },
             },
             "12": {

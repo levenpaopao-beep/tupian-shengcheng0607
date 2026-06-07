@@ -14,6 +14,8 @@ class AppConfig:
     output_root: Path
     log_root: Path
     workflow_template_path: Path
+    prompt_template_path: Path | None = None
+    anchor_rules_path: Path | None = None
 
 
 @dataclass(slots=True)
@@ -58,6 +60,12 @@ class ModelAsset:
     label: str
     root: Path
     reference_image: Path
+    thumbnail_image: Path | None = None
+    prompt: str = ""
+    style_constraints: str = ""
+    positive_prompt: str = ""
+    negative_prompt: str = ""
+    enabled: bool = True
 
 
 @dataclass(slots=True)
@@ -66,6 +74,15 @@ class SceneAsset:
     label: str
     root: Path
     background_image: Path
+    prompt: str = ""
+    style_constraints: str = ""
+    category: str = ""
+    note: str = ""
+    positive_prompt: str = ""
+    negative_prompt: str = ""
+    default_model_breed: str = ""
+    enabled: bool = True
+    variants: list[Path] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -100,6 +117,12 @@ class RenderJob:
 
 
 @dataclass(slots=True)
+class RenderSelection:
+    model_breed: str = ""
+    scene_names: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class RenderResult:
     status: str
     output_files: list[Path]
@@ -129,3 +152,110 @@ class BatchProductRunSummary:
     products_succeeded: int
     products_failed: int
     item_summaries: list[ProductBatchItemSummary]
+
+
+@dataclass(slots=True)
+class PreflightIssue:
+    code: str
+    message: str
+
+
+@dataclass(slots=True)
+class PreflightReport:
+    product_ref: str
+    input_root: Path
+    passed: bool
+    job_count: int
+    views: list[str] = field(default_factory=list)
+    scenes: list[str] = field(default_factory=list)
+    model_breeds: list[str] = field(default_factory=list)
+    issues: list[PreflightIssue] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class BatchPreflightReport:
+    total: int
+    passed: int
+    failed: int
+    reports: list[PreflightReport]
+
+
+@dataclass(slots=True)
+class ReadinessReport:
+    ready: bool
+    engine_mode: str
+    workflow_template_path: Path
+    input_root: Path
+    product_ref: str
+    job_count: int
+    model_asset_count: int
+    scene_asset_count: int
+    issues: list[PreflightIssue] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class SelectionOptions:
+    model_breeds: list[str]
+    scenes: list[str]
+
+
+@dataclass(slots=True)
+class OutputAuditItem:
+    job_id: str
+    product_name: str
+    scene_id: str
+    model_breed: str
+    view: str
+    output_path: Path
+    input_root: Path
+    run_status: str
+    width: int = 0
+    height: int = 0
+    product_similarity_score: float = 0.0
+    detected_subject: str = ""
+    detected_view: str = ""
+    view_confidence: float = 0.0
+    subject_confidence: float = 0.0
+    issues: list[str] = field(default_factory=list)
+    review_status: str = "needs_regeneration"
+    manual_status: str = ""
+
+
+@dataclass(slots=True)
+class OutputAuditReport:
+    passed: bool
+    total: int
+    ready_for_review: int
+    needs_regeneration: int
+    manifest_path: Path
+    items: list[OutputAuditItem]
+
+
+@dataclass(slots=True)
+class ReviewRegenerationPlanItem:
+    job_id: str
+    product_name: str
+    model_breed: str
+    scene_id: str
+    view: str
+    input_root: Path
+    output_path: Path
+    review_status: str
+    issues: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ReviewRegenerationPlan:
+    total: int
+    include_auto_failed: bool
+    items: list[ReviewRegenerationPlanItem]
+
+
+@dataclass(slots=True)
+class AssetPromptLibraryBuildResult:
+    model_library_path: Path
+    scene_library_path: Path
+    models_total: int
+    scenes_total: int
+    models_added: int
+    scenes_added: int

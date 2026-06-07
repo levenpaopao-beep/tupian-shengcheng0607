@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import csv
+import base64
 import json
+import os
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,16 +21,19 @@ from pet_image_tool.comfyui import (
     list_comfyui_checkpoints,
     switch_workflow_template,
 )
+from pet_image_tool.config import load_config
 from pet_image_tool.prepare import PreparedInputBundle, prepare_product_folder
 from pet_image_tool.workflow_scaffold import build_starter_comfyui_template
 from pet_image_tool.archive import ArchiveService
 from pet_image_tool.asset_registry import AssetRegistry
 from pet_image_tool.compliance import ComplianceValidator
-from pet_image_tool.models import AppConfig, ProductRecord, RenderJob, RuleSet
+from pet_image_tool.models import AppConfig, ProductRecord, RenderJob, RenderSelection, RuleSet
 from pet_image_tool.planner import JobPlanner
 from pet_image_tool.product_catalog import ProductCatalog
 from pet_image_tool.rule_loader import RuleLoader
 from pet_image_tool.run_manager import RunManager
+from pet_image_tool.model_presets import ModelPresetStore
+from pet_image_tool.scene_presets import ScenePresetStore
 from pet_image_tool.service import PipelineService
 from pet_image_tool.workflow import WorkflowAdapter
 
@@ -44,6 +50,8 @@ class StubBundleClassifier:
         by_name = {path.name: path for path in images}
         subjects = {}
         for name, (subject, view, score) in self.mapping.items():
+            if name not in by_name:
+                continue
             subjects[str(by_name[name])] = {
                 "subject": subject,
                 "view": view,
@@ -213,6 +221,21 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(product.product_id, "SKU-001")
         self.assertEqual(product.product_name, "海风条纹T恤")
 
+    def test_product_catalog_maps_base_layer_shirts_to_spring_tshirt_rules(self) -> None:
+        csv_path = self.root / "base_layers.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(
+                fh,
+                fieldnames=["货品编码", "货品名称", "规格名称", "货品分类"],
+            )
+            writer.writeheader()
+            writer.writerow({"货品编码": "BL-001", "货品名称": "豹纹打底衫-粉", "规格名称": "粉/S", "货品分类": "衣服/上衣"})
+
+        product = ProductCatalog().get(csv_path, "BL-001")
+
+        self.assertEqual(product.category, "春夏休闲上衣")
+        self.assertEqual(product.subcategory, "春夏T恤")
+
     def test_product_catalog_allows_variant_rows_for_same_product(self) -> None:
         csv_path = self.root / "variants.csv"
         with csv_path.open("w", newline="", encoding="utf-8") as fh:
@@ -229,6 +252,38 @@ class PipelineTestCase(unittest.TestCase):
 
         self.assertEqual(product.product_name, "彩虹流苏小背心")
         self.assertEqual(product.subcategory, "马甲")
+
+    def test_load_config_falls_back_to_copy_markdown_paths(self) -> None:
+        config_path = self.root / "config" / "app.yaml"
+        config_path.parent.mkdir()
+        general_copy = self.root / "出图场景和模特定义_副本.md"
+        pipeline_copy = self.root / "宠物服装电商图文AI自动化出图优化需求文档_副本.md"
+        anchor_copy = self.root / "正反面锚定标准_副本.md"
+        for path in [general_copy, pipeline_copy, anchor_copy]:
+            path.write_text("规则内容", encoding="utf-8")
+        config_path.write_text(
+            json.dumps(
+                {
+                    "general_rules_path": str(self.root / "出图场景和模特定义.md"),
+                    "pipeline_rules_path": str(self.root / "宠物服装电商图文AI自动化出图优化需求文档.md"),
+                    "product_data_path": str(self.product_csv),
+                    "model_library_path": str(self.model_root),
+                    "scene_library_path": str(self.scene_root),
+                    "output_root": str(self.output_root),
+                    "log_root": str(self.log_root),
+                    "workflow_template_path": str(self.workflow_file),
+                    "anchor_rules_path": str(self.root / "正反面锚定标准.md"),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        config = load_config(config_path)
+
+        self.assertEqual(config.general_rules_path, general_copy)
+        self.assertEqual(config.pipeline_rules_path, pipeline_copy)
+        self.assertEqual(config.anchor_rules_path, anchor_copy)
 
     def test_compliance_rejects_forbidden_species_combo(self) -> None:
         loader = RuleLoader()
@@ -266,6 +321,312 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(len(jobs[0].input_images), 6)
         self.assertEqual(jobs[0].locked_params["rule_light"], "窗边通透顺光")
         self.assertIn("白色花架", jobs[0].locked_params["rule_elements"])
+
+    def test_asset_registry_loads_model_and_scene_prompt_libraries(self) -> None:
+        (self.model_root / "模特风格解析库.json").write_text(
+            json.dumps(
+                {
+                    "models": {
+                        "dachshund-main": {
+                            "positive_prompt": "固定腊肠犬模特，长身体短腿，毛色稳定",
+                            "style_constraints": "保持五官、体型、毛发特征不变",
+                        }
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        (self.scene_root / "场景风格解析库.json").write_text(
+            json.dumps(
+                {
+                    "scenes": {
+                        "阳台绿植": {
+                            "positive_prompt": "明亮阳台绿植场景，白色花架，多层绿植",
+                            "style_constraints": "窗边通透顺光，干净电商构图",
+                        }
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+
+        model = assets.models_by_breed["腊肠"][0]
+        scene = assets.scenes_by_name["阳台绿植"]
+        self.assertIn("固定腊肠犬模特", model.prompt)
+        self.assertIn("毛发特征不变", model.style_constraints)
+        self.assertIn("明亮阳台绿植场景", scene.prompt)
+        self.assertIn("干净电商构图", scene.style_constraints)
+
+    def test_scene_preset_store_creates_thumbnail_prompt_and_deletes_scene(self) -> None:
+        source = self.root / "custom-scene.png"
+        make_image(source, "green")
+
+        preset = ScenePresetStore().create_from_reference(
+            self.scene_root,
+            scene_name="新中式客厅",
+            category="室内",
+            note="浅木地板、米白墙面、柔和窗光",
+            image_paths=[source],
+            default_model_breed="贵宾",
+        )
+
+        self.assertIn("主体出现在该场景中", preset.positive_prompt)
+        self.assertNotIn("宠物", preset.positive_prompt)
+        self.assertTrue((self.scene_root / "新中式客厅" / "thumbnail.png").exists())
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        self.assertIn("新中式客厅", assets.scenes_by_name)
+
+        deleted = ScenePresetStore().delete(self.scene_root, "新中式客厅")
+
+        self.assertTrue(deleted)
+        self.assertFalse((self.scene_root / "新中式客厅").exists())
+
+    def test_model_preset_store_creates_thumbnail_prompt_and_deletes_model(self) -> None:
+        source = self.root / "custom-model.png"
+        make_image(source, "blue")
+
+        preset = ModelPresetStore().save(
+            self.model_root,
+            model_name="奶油贵宾固定模特",
+            species="dog",
+            breed="贵宾",
+            note="奶油色卷毛，正面五官清晰",
+            reference_image=source,
+        )
+
+        self.assertIn("固定狗狗模特", preset.positive_prompt)
+        self.assertTrue((self.model_root / "dog" / "贵宾" / "奶油贵宾固定模特" / "thumbnail.png").exists())
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        self.assertTrue(any(asset.model_id == "奶油贵宾固定模特" for asset in assets.models_by_breed["贵宾"]))
+
+        deleted = ModelPresetStore().delete(self.model_root, "奶油贵宾固定模特")
+
+        self.assertTrue(deleted)
+        self.assertFalse((self.model_root / "dog" / "贵宾" / "奶油贵宾固定模特").exists())
+
+    def test_job_planner_attaches_asset_prompts_to_locked_params(self) -> None:
+        (self.model_root / "模特风格解析库.json").write_text(
+            json.dumps({"models": {"dachshund-main": {"positive_prompt": "固定腊肠犬模特"}}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (self.scene_root / "场景风格解析库.json").write_text(
+            json.dumps({"scenes": {"阳台绿植": {"positive_prompt": "明亮阳台绿植场景"}}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+
+        job = JobPlanner().plan(product, rules, assets, self.output_root)[0]
+
+        self.assertEqual(job.locked_params["model_prompt"], "固定腊肠犬模特")
+        self.assertEqual(job.locked_params["scene_prompt"], "明亮阳台绿植场景")
+
+    def test_job_planner_honors_manual_model_and_scene_selection(self) -> None:
+        loader = RuleLoader()
+        rules = loader.load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        catalog = ProductCatalog()
+        product = catalog.get(self.product_csv, "SKU-001")
+        registry = AssetRegistry()
+        assets = registry.build_index(self.model_root, self.scene_root, self.input_root)
+        planner = JobPlanner()
+
+        jobs = planner.plan(
+            product,
+            rules,
+            assets,
+            self.output_root,
+            selection=RenderSelection(model_breed="贵宾", scene_names=["沙滩度假"]),
+        )
+
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].model_breed, "贵宾")
+        self.assertEqual(jobs[0].scene_id, "沙滩度假")
+        self.assertEqual(jobs[0].locked_params["selection_mode"], "manual")
+
+    def test_job_planner_rejects_manual_selection_that_violates_rules(self) -> None:
+        scene_dir = self.scene_root / "童趣室内游乐角"
+        scene_dir.mkdir()
+        (scene_dir / "manifest.json").write_text(
+            json.dumps({"scene_id": "童趣室内游乐角", "label": "童趣室内游乐角"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        make_image(scene_dir / "background.png", "green")
+        loader = RuleLoader()
+        rules = loader.load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        catalog = ProductCatalog()
+        product = catalog.get(self.product_csv, "SKU-002")
+        registry = AssetRegistry()
+        assets = registry.build_index(self.model_root, self.scene_root, self.input_root)
+        planner = JobPlanner()
+
+        with self.assertRaisesRegex(ValueError, "法斗|No available model"):
+            planner.plan(
+                product,
+                rules,
+                assets,
+                self.output_root,
+                selection=RenderSelection(model_breed="法斗", scene_names=["童趣室内游乐角"]),
+            )
+
+    def test_job_planner_rejects_manual_scene_missing_from_asset_library(self) -> None:
+        loader = RuleLoader()
+        rules = loader.load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        catalog = ProductCatalog()
+        product = catalog.get(self.product_csv, "SKU-001")
+        registry = AssetRegistry()
+        assets = registry.build_index(self.model_root, self.scene_root, self.input_root)
+        del assets.scenes_by_name["阳台绿植"]
+        planner = JobPlanner()
+
+        with self.assertRaisesRegex(ValueError, "Manual scene asset missing"):
+            planner.plan(
+                product,
+                rules,
+                assets,
+                self.output_root,
+                selection=RenderSelection(model_breed="贵宾", scene_names=["阳台绿植"]),
+            )
+
+    def test_job_planner_allows_manual_scene_asset_outside_default_rule_scenes(self) -> None:
+        extra_scene = self.scene_root / "影棚纯色"
+        extra_scene.mkdir()
+        (extra_scene / "manifest.json").write_text(
+            json.dumps({"scene_id": "影棚纯色", "label": "影棚纯色"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        make_image(extra_scene / "background.png", "green")
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+
+        jobs = JobPlanner().plan(
+            product,
+            rules,
+            assets,
+            self.output_root,
+            selection=RenderSelection(model_breed="贵宾", scene_names=["影棚纯色"]),
+        )
+
+        self.assertEqual({job.scene_id for job in jobs}, {"影棚纯色"})
+        self.assertEqual({job.model_breed for job in jobs}, {"贵宾"})
+
+    def test_pipeline_service_passes_manual_selection_to_planner(self) -> None:
+        service = PipelineService()
+
+        jobs = service.plan_jobs(
+            self.config,
+            self.input_root,
+            "SKU-001",
+            selection=RenderSelection(model_breed="贵宾", scene_names=["沙滩度假"]),
+        )
+
+        self.assertEqual({job.view for job in jobs}, {"front", "back"})
+        self.assertTrue(all(job.model_breed == "贵宾" for job in jobs))
+        self.assertTrue(all(job.scene_id == "沙滩度假" for job in jobs))
+
+    def test_pipeline_service_creates_jobs_for_workflow_views(self) -> None:
+        service = PipelineService()
+
+        jobs = service.plan_jobs(self.config, self.input_root, "SKU-001")
+
+        self.assertEqual(len(jobs), 4)
+        self.assertEqual({job.view for job in jobs}, {"front", "back"})
+        self.assertTrue(any("front" in job.output_path.stem for job in jobs))
+        self.assertTrue(any("back" in job.output_path.stem for job in jobs))
+
+    def test_pipeline_service_attaches_prompt_templates_to_jobs(self) -> None:
+        prompt_path = self.rules_dir / "全局Prompt模板.md"
+        anchor_path = self.rules_dir / "正反面锚定标准.md"
+        prompt_path.write_text(
+            "# 全局 Prompt 模板\n\n## 1. 正向基础模板\n\n产品一致性正向模板\n\n## 6. 全局负面 Prompt\n\n禁止正反面颠倒",
+            encoding="utf-8",
+        )
+        anchor_path.write_text("# 正反面锚定标准\n\n正面锚定规则\n\n背面锚定规则", encoding="utf-8")
+        config = AppConfig(
+            general_rules_path=self.config.general_rules_path,
+            pipeline_rules_path=self.config.pipeline_rules_path,
+            product_data_path=self.config.product_data_path,
+            model_library_path=self.config.model_library_path,
+            scene_library_path=self.config.scene_library_path,
+            output_root=self.config.output_root,
+            log_root=self.config.log_root,
+            workflow_template_path=self.config.workflow_template_path,
+            prompt_template_path=prompt_path,
+            anchor_rules_path=anchor_path,
+        )
+
+        jobs = PipelineService().plan_jobs(config, self.input_root, "SKU-001")
+
+        self.assertIn("产品一致性正向模板", jobs[0].locked_params["prompt_positive"])
+        self.assertIn("禁止正反面颠倒", jobs[0].locked_params["prompt_negative"])
+        self.assertIn("正面锚定规则", jobs[0].locked_params["anchor_rules"])
+
+    def test_pipeline_service_attaches_view_specific_anchor_rules(self) -> None:
+        prompt_path = self.rules_dir / "全局Prompt模板.md"
+        anchor_path = self.rules_dir / "正反面锚定标准.md"
+        prompt_path.write_text("正向模板\n\n## 6. 全局负面 Prompt\n\n负面模板", encoding="utf-8")
+        anchor_path.write_text(
+            "\n".join(
+                [
+                    "# 正反面锚定标准",
+                    "## 1. 总原则",
+                    "保留产品结构",
+                    "## 2. 正面锚定规则",
+                    "正面专属锚定",
+                    "## 3. 背面锚定规则",
+                    "背面专属锚定",
+                    "## 4. 侧面锚定规则",
+                    "侧面专属锚定",
+                    "## 6. 全局负面约束",
+                    "禁止正反面颠倒",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        config = AppConfig(
+            general_rules_path=self.config.general_rules_path,
+            pipeline_rules_path=self.config.pipeline_rules_path,
+            product_data_path=self.config.product_data_path,
+            model_library_path=self.config.model_library_path,
+            scene_library_path=self.config.scene_library_path,
+            output_root=self.config.output_root,
+            log_root=self.config.log_root,
+            workflow_template_path=self.config.workflow_template_path,
+            prompt_template_path=prompt_path,
+            anchor_rules_path=anchor_path,
+        )
+
+        jobs = PipelineService().plan_jobs(config, self.input_root, "SKU-001")
+
+        anchor_rules = jobs[0].locked_params["anchor_rules"]
+        self.assertIn("保留产品结构", anchor_rules)
+        self.assertIn("正面专属锚定", anchor_rules)
+        self.assertIn("禁止正反面颠倒", anchor_rules)
+        self.assertNotIn("背面专属锚定", anchor_rules)
+        self.assertNotIn("侧面专属锚定", anchor_rules)
+
+    def test_ui_builds_manual_selection_from_plain_values(self) -> None:
+        from pet_image_tool.ui import build_render_selection
+
+        selection = build_render_selection("贵宾", "沙滩度假, 阳台绿植")
+
+        self.assertIsNotNone(selection)
+        self.assertEqual(selection.model_breed, "贵宾")
+        self.assertEqual(selection.scene_names, ["沙滩度假", "阳台绿植"])
+
+    def test_cli_builds_manual_selection_from_arguments(self) -> None:
+        from pet_image_tool.__main__ import build_cli_selection
+
+        selection = build_cli_selection("贵宾", ["沙滩度假", "阳台绿植"])
+
+        self.assertIsNotNone(selection)
+        self.assertEqual(selection.model_breed, "贵宾")
+        self.assertEqual(selection.scene_names, ["沙滩度假", "阳台绿植"])
 
     def test_job_planner_can_map_rule_scene_to_real_scene_asset(self) -> None:
         flat_models = self.root / "real_models"
@@ -309,6 +670,17 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(result.status, "success")
         self.assertEqual(len(result.output_files), 1)
         self.assertTrue(result.output_files[0].exists())
+
+    def test_pipeline_service_run_can_limit_jobs_for_smoke_generation(self) -> None:
+        summary = PipelineService().run(self.config, self.input_root, "SKU-001", max_jobs=1)
+
+        self.assertEqual(summary.total, 1)
+        self.assertEqual(summary.succeeded, 1)
+
+    def test_pipeline_service_preflight_can_limit_jobs_for_smoke_generation(self) -> None:
+        report = PipelineService().preflight(self.config, self.input_root, "SKU-001", max_jobs=1)
+
+        self.assertEqual(report.job_count, 1)
 
     def test_workflow_adapter_builds_comfyui_request_payload(self) -> None:
         loader = RuleLoader()
@@ -376,6 +748,97 @@ class PipelineTestCase(unittest.TestCase):
         self.assertIn("阳台绿植", prompt_text)
         self.assertIn("窗边通透顺光", prompt_text)
         self.assertIn("白色花架", prompt_text)
+
+    def test_workflow_adapter_replaces_global_prompt_tokens(self) -> None:
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root)[0]
+        job.locked_params["prompt_positive"] = "产品一致性正向模板"
+        job.locked_params["prompt_negative"] = "禁止正反面颠倒"
+        job.locked_params["anchor_rules"] = "正面锚定规则"
+        comfy_file = self.workflow_root / "comfyui_template.json"
+        comfy_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "prompt_template": {
+                        "6": {"inputs": {"text": "{{prompt.positive}} {{anchor.rules}}"}},
+                        "7": {"inputs": {"text": "{{prompt.negative}}"}},
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        payload = WorkflowAdapter().build_comfyui_payload(job, comfy_file)
+
+        self.assertEqual(payload["prompt"]["6"]["inputs"]["text"], "产品一致性正向模板 正面锚定规则")
+        self.assertEqual(payload["prompt"]["7"]["inputs"]["text"], "禁止正反面颠倒")
+
+    def test_workflow_adapter_replaces_asset_prompt_tokens(self) -> None:
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root)[0]
+        job.locked_params["model_prompt"] = "固定腊肠犬模特"
+        job.locked_params["model_style_constraints"] = "保持毛色稳定"
+        job.locked_params["scene_prompt"] = "明亮阳台绿植场景"
+        job.locked_params["scene_style_constraints"] = "窗边通透顺光"
+        comfy_file = self.workflow_root / "comfyui_template.json"
+        comfy_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "prompt_template": {
+                        "6": {
+                            "inputs": {
+                                "text": "{{model.prompt}} {{model.constraints}} {{scene.prompt}} {{scene.constraints}}"
+                            }
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        payload = WorkflowAdapter().build_comfyui_payload(job, comfy_file)
+
+        self.assertEqual(payload["prompt"]["6"]["inputs"]["text"], "固定腊肠犬模特 保持毛色稳定 明亮阳台绿植场景 窗边通透顺光")
+
+    def test_workflow_adapter_replaces_current_view_input_tokens(self) -> None:
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root, views=["back"])[0]
+        comfy_file = self.workflow_root / "comfyui_template.json"
+        comfy_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "prompt_template": {
+                        "6": {"inputs": {"text": "{{job.view}} {{input.product_view}} {{input.model_view}}"}}
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        payload = WorkflowAdapter().build_comfyui_payload(job, comfy_file)
+
+        self.assertEqual(
+            payload["prompt"]["6"]["inputs"]["text"],
+            f"back {job.input_images['product_back']} {job.input_images['model_back']}",
+        )
 
     @patch("pet_image_tool.workflow.time.sleep", return_value=None)
     @patch("pet_image_tool.workflow.request.urlopen")
@@ -542,6 +1005,86 @@ class PipelineTestCase(unittest.TestCase):
         self.assertTrue(submitted_prompts[0]["11"]["inputs"]["image"].startswith("uploaded_"))
         self.assertNotIn(str(self.model_root), submitted_prompts[0]["11"]["inputs"]["image"])
 
+    @patch("pet_image_tool.workflow.request.urlopen")
+    def test_workflow_adapter_runs_openai_image_edit_and_saves_base64_output(self, mock_urlopen) -> None:
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root, views=["front"])[0]
+        openai_file = self.workflow_root / "openai_image_edit.json"
+        openai_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "openai-image-edit",
+                    "engine_mode": "openai_image_edit",
+                    "endpoint": "https://api.openai.com/v1/images/edits",
+                    "model": "gpt-image-1",
+                    "size": "1024x1024",
+                    "prompt_template": "{{job.product_name}} {{job.view}} {{model.prompt}} {{scene.prompt}}",
+                    "images": ["{{input.product_view}}", "{{input.model_view}}", "{{scene.background}}"],
+                    "api_key": "test-key",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps({"data": [{"b64_json": base64.b64encode(b"PNGDATA").decode("ascii")}]}).encode("utf-8")
+
+        def fake_urlopen(req, timeout=0):
+            self.assertEqual(req.full_url, "https://api.openai.com/v1/images/edits")
+            self.assertEqual(req.get_method(), "POST")
+            self.assertEqual(req.headers.get("Authorization"), "Bearer test-key")
+            body = req.data.decode("utf-8", errors="ignore")
+            self.assertIn("gpt-image-1", body)
+            self.assertIn("1024x1024", body)
+            self.assertIn("海风条纹T恤", body)
+            self.assertIn("product_front.png", body)
+            self.assertIn("model_front.png", body)
+            self.assertIn("background.png", body)
+            return _Response()
+
+        mock_urlopen.side_effect = fake_urlopen
+
+        result = WorkflowAdapter().run(job, openai_file)
+
+        self.assertEqual(result.status, "success")
+        self.assertEqual(job.output_path.read_bytes(), b"PNGDATA")
+
+    def test_workflow_adapter_builds_openai_image_prompt_with_existing_tokens(self) -> None:
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root, views=["back"])[0]
+        openai_file = self.workflow_root / "openai_image_edit.json"
+        openai_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "openai-image-edit",
+                    "engine_mode": "openai_image_edit",
+                    "prompt_template": "{{job.product_name}} {{job.view}} {{input.product_view}} {{input.model_view}}",
+                    "images": ["{{input.product_view}}", "{{input.model_view}}"],
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        prompt = WorkflowAdapter().build_openai_image_prompt(job, openai_file)
+
+        self.assertIn("海风条纹T恤", prompt)
+        self.assertIn("back", prompt)
+        self.assertIn("product_back.png", prompt)
+        self.assertIn("model_back.png", prompt)
+
     def test_archive_service_creates_three_level_output_tree(self) -> None:
         archive = ArchiveService()
         target = archive.build_output_path(
@@ -593,7 +1136,247 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(adapter.attempts_by_job[jobs[0].job_id], 2)
         self.assertTrue((self.log_root / "runs.sqlite3").exists())
 
-    def test_batch_discovery_finds_complete_product_folders(self) -> None:
+    def test_run_manager_records_traceable_job_metadata(self) -> None:
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root, views=["back"])[0]
+        adapter = WorkflowAdapter()
+
+        summary = RunManager().run_batch([job], adapter, self.workflow_file, self.log_root)
+
+        self.assertEqual(summary.succeeded, 1)
+        connection = sqlite3.connect(self.log_root / "runs.sqlite3")
+        try:
+            row = connection.execute(
+                """
+                SELECT product_name, category, subcategory, model_breed, model_id, view,
+                       output_path, workflow_template_path, selection_mode, scene_id, status, attempts
+                FROM run_logs
+                WHERE job_id = ?
+                """,
+                (job.job_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(
+            row,
+            (
+                "海风条纹T恤",
+                "春夏休闲上衣",
+                "春夏T恤",
+                "腊肠",
+                "dachshund-main",
+                "back",
+                str(job.output_path),
+                str(self.workflow_file),
+                "default",
+                job.scene_id,
+                "success",
+                1,
+            ),
+        )
+
+    def test_run_manager_migrates_existing_log_schema(self) -> None:
+        db_path = self.log_root / "runs.sqlite3"
+        self.log_root.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(db_path)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE run_logs (
+                    job_id TEXT PRIMARY KEY,
+                    product_id TEXT NOT NULL,
+                    scene_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    attempts INTEGER NOT NULL,
+                    error_message TEXT NOT NULL
+                )
+                """
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root, views=["front"])[0]
+
+        RunManager().run_batch([job], WorkflowAdapter(), self.workflow_file, self.log_root)
+
+        connection = sqlite3.connect(db_path)
+        try:
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(run_logs)").fetchall()}
+            self.assertIn("product_name", columns)
+            self.assertIn("output_path", columns)
+            product_name = connection.execute("SELECT product_name FROM run_logs WHERE job_id = ?", (job.job_id,)).fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(product_name, "海风条纹T恤")
+
+    @patch("pet_image_tool.run_manager.check_comfyui_endpoint")
+    def test_run_manager_preflights_unreachable_comfyui_without_per_job_retries(self, mock_check) -> None:
+        mock_check.return_value = ComfyUIHealth(ok=False, endpoint="http://127.0.0.1:8188", message="connection refused")
+        comfy_file = self.workflow_root / "comfyui_unreachable.json"
+        comfy_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "prompt_template": {},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        jobs = JobPlanner().plan(product, rules, assets, self.output_root, views=["front"])
+        adapter = WorkflowAdapter(fail_once=True)
+
+        summary = RunManager().run_batch(jobs, adapter, comfy_file, self.log_root)
+
+        self.assertEqual(summary.succeeded, 0)
+        self.assertEqual(summary.failed, len(jobs))
+        self.assertEqual(adapter.attempts_by_job, {})
+        connection = sqlite3.connect(self.log_root / "runs.sqlite3")
+        try:
+            rows = connection.execute("SELECT status, attempts, error_message FROM run_logs").fetchall()
+        finally:
+            connection.close()
+        self.assertTrue(all(row[0] == "failed" for row in rows))
+        self.assertTrue(all(row[1] == 0 for row in rows))
+        self.assertTrue(all("ComfyUI preflight failed" in row[2] for row in rows))
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_run_manager_preflights_openai_image_missing_key_without_per_job_retries(self) -> None:
+        openai_file = self.workflow_root / "openai_missing_key.json"
+        openai_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "openai-image",
+                    "engine_mode": "openai_image_edit",
+                    "model": "gpt-image-1",
+                    "prompt_template": "{{job.product_name}}",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        jobs = JobPlanner().plan(product, rules, assets, self.output_root, views=["front"])
+
+        summary = RunManager().run_batch(jobs, WorkflowAdapter(), openai_file, self.log_root)
+
+        self.assertEqual(summary.succeeded, 0)
+        self.assertEqual(summary.failed, len(jobs))
+        connection = sqlite3.connect(self.log_root / "runs.sqlite3")
+        try:
+            rows = connection.execute("SELECT attempts, error_message FROM run_logs").fetchall()
+        finally:
+            connection.close()
+        self.assertTrue(all(row[0] == 0 for row in rows))
+        self.assertTrue(all("OPENAI_API_KEY" in row[1] for row in rows))
+
+    @patch("pet_image_tool.service.check_comfyui_endpoint")
+    def test_pipeline_service_preflight_reports_jobs_views_assets_and_engine_issue(self, mock_check) -> None:
+        mock_check.return_value = ComfyUIHealth(ok=False, endpoint="http://127.0.0.1:8188", message="connection refused")
+        config = AppConfig(
+            general_rules_path=self.config.general_rules_path,
+            pipeline_rules_path=self.config.pipeline_rules_path,
+            product_data_path=self.config.product_data_path,
+            model_library_path=self.config.model_library_path,
+            scene_library_path=self.config.scene_library_path,
+            output_root=self.config.output_root,
+            log_root=self.config.log_root,
+            workflow_template_path=self.workflow_root / "comfyui_starter.json",
+        )
+        config.workflow_template_path.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "views": ["front", "back"],
+                    "prompt_template": {},
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        report = PipelineService().preflight(config, self.input_root, "SKU-001")
+
+        self.assertFalse(report.passed)
+        self.assertEqual(report.job_count, 4)
+        self.assertEqual(report.views, ["back", "front"])
+        self.assertEqual(report.model_breeds, ["腊肠"])
+        self.assertEqual(report.scenes, ["沙滩度假", "阳台绿植"])
+        self.assertTrue(any(issue.code == "COMFYUI_UNREACHABLE" for issue in report.issues))
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_pipeline_service_preflight_reports_openai_image_missing_api_key(self) -> None:
+        openai_file = self.workflow_root / "openai_missing_key.json"
+        openai_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "openai-image",
+                    "engine_mode": "openai_image_edit",
+                    "model": "gpt-image-1",
+                    "prompt_template": "{{job.product_name}}",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        config = AppConfig(
+            general_rules_path=self.config.general_rules_path,
+            pipeline_rules_path=self.config.pipeline_rules_path,
+            product_data_path=self.config.product_data_path,
+            model_library_path=self.config.model_library_path,
+            scene_library_path=self.config.scene_library_path,
+            output_root=self.config.output_root,
+            log_root=self.config.log_root,
+            workflow_template_path=openai_file,
+        )
+
+        report = PipelineService().preflight(config, self.input_root, "SKU-001")
+
+        self.assertFalse(report.passed)
+        self.assertEqual(report.job_count, 2)
+        self.assertTrue(any(issue.code == "OPENAI_API_KEY_MISSING" for issue in report.issues))
+
+    def test_pipeline_service_preflight_reports_planning_error_without_throwing(self) -> None:
+        missing_input_root = self.root / "missing_inputs"
+        missing_input_root.mkdir()
+
+        report = PipelineService().preflight(self.config, missing_input_root, "SKU-001")
+
+        self.assertFalse(report.passed)
+        self.assertEqual(report.job_count, 0)
+        self.assertTrue(any(issue.code == "PLANNING_ERROR" and "Missing required input images" in issue.message for issue in report.issues))
+
+    def test_pipeline_service_formats_preflight_report_for_display(self) -> None:
+        report = PipelineService().preflight(self.config, self.input_root, "SKU-001")
+
+        text = PipelineService.format_preflight_report(report)
+
+        self.assertIn("预检", text)
+        self.assertIn("任务", text)
+        self.assertIn("视角", text)
+        self.assertIn("模特", text)
+
+    def test_pipeline_service_lists_manual_selection_options(self) -> None:
+        options = PipelineService().list_selection_options(self.config, self.input_root)
+
+        self.assertEqual(options.model_breeds, ["德文猫", "腊肠", "贵宾"])
+        self.assertEqual(options.scenes, ["沙滩度假", "阳台绿植"])
+
+    def test_batch_discovery_finds_product_folders_for_validation(self) -> None:
         batch_root = self.root / "batch_inputs"
         good = batch_root / "彩虹流苏小背心"
         bad = batch_root / "不完整产品"
@@ -605,9 +1388,8 @@ class PipelineTestCase(unittest.TestCase):
 
         found = discover_product_inputs(batch_root)
 
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0].product_name, "彩虹流苏小背心")
-        self.assertEqual(found[0].input_root, good)
+        self.assertEqual([item.product_name for item in found], ["不完整产品", "彩虹流苏小背心"])
+        self.assertEqual([item.input_root for item in found], [bad, good])
 
     def test_pipeline_service_runs_batch_and_collects_per_product_summary(self) -> None:
         batch_root = self.root / "batch_inputs"
@@ -624,7 +1406,102 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(summary.products_succeeded, 1)
         self.assertEqual(summary.products_failed, 0)
         self.assertEqual(summary.item_summaries[0].product_name, "海风条纹T恤")
-        self.assertEqual(summary.item_summaries[0].job_summary.succeeded, 2)
+        self.assertEqual(summary.item_summaries[0].job_summary.succeeded, 4)
+
+    def test_pipeline_service_batch_run_uses_manual_selection(self) -> None:
+        batch_root = self.root / "batch_inputs_manual"
+        good = batch_root / "海风条纹T恤"
+        good.mkdir(parents=True)
+        for name in ["product_front", "product_back", "product_side", "model_front", "model_back", "model_side"]:
+            make_image(good / f"{name}.png", "blue")
+        service = PipelineService()
+
+        summary = service.run_batch(
+            self.config,
+            batch_root,
+            selection=RenderSelection(model_breed="贵宾", scene_names=["沙滩度假"]),
+        )
+
+        self.assertEqual(summary.products_succeeded, 1)
+        connection = sqlite3.connect(self.log_root / "runs.sqlite3")
+        try:
+            rows = connection.execute("SELECT model_breed, scene_id, selection_mode FROM run_logs").fetchall()
+        finally:
+            connection.close()
+        self.assertEqual(set(rows), {("贵宾", "沙滩度假", "manual")})
+
+    def test_pipeline_service_batch_continues_after_product_input_failure(self) -> None:
+        batch_root = self.root / "batch_inputs_partial_failure"
+        good = batch_root / "海风条纹T恤"
+        bad = batch_root / "缺图产品"
+        good.mkdir(parents=True)
+        bad.mkdir(parents=True)
+        for name in ["product_front", "product_back", "product_side", "model_front", "model_back", "model_side"]:
+            make_image(good / f"{name}.png", "blue")
+        make_image(bad / "product_front.png", "red")
+
+        summary = PipelineService().run_batch(self.config, batch_root)
+
+        self.assertEqual(summary.products_total, 2)
+        self.assertEqual(summary.products_succeeded, 1)
+        self.assertEqual(summary.products_failed, 1)
+        failed = [item for item in summary.item_summaries if item.error_message]
+        self.assertEqual(len(failed), 1)
+        self.assertIn("Missing required input images", failed[0].error_message)
+
+    def test_pipeline_service_batch_counts_product_failed_when_all_jobs_fail(self) -> None:
+        batch_root = self.root / "batch_inputs_job_failure"
+        good = batch_root / "海风条纹T恤"
+        good.mkdir(parents=True)
+        for name in ["product_front", "product_back", "product_side", "model_front", "model_back", "model_side"]:
+            make_image(good / f"{name}.png", "blue")
+        service = PipelineService()
+        service.run_manager.run_batch = lambda *args, **kwargs: BatchRunSummary(
+            total=2,
+            succeeded=0,
+            failed=2,
+            log_path=self.log_root / "runs.sqlite3",
+        )
+
+        summary = service.run_batch(self.config, batch_root)
+
+        self.assertEqual(summary.products_succeeded, 0)
+        self.assertEqual(summary.products_failed, 1)
+
+    def test_pipeline_service_batch_reuses_rule_catalog_and_asset_indexes(self) -> None:
+        batch_root = self.root / "batch_inputs_cached"
+        for product_name in ["海风条纹T恤", "海风条纹T恤-副本"]:
+            folder = batch_root / product_name
+            folder.mkdir(parents=True)
+            for name in ["product_front", "product_back", "product_side", "model_front", "model_back", "model_side"]:
+                make_image(folder / f"{name}.png", "blue")
+        service = PipelineService()
+        calls = {"rules": 0, "assets": 0, "products": 0}
+        original_rules_load = service.rule_loader.load
+        original_assets_index = service.registry.build_index
+        original_resolve = service.resolve_product
+
+        def counting_rules(*args, **kwargs):
+            calls["rules"] += 1
+            return original_rules_load(*args, **kwargs)
+
+        def counting_assets(*args, **kwargs):
+            calls["assets"] += 1
+            return original_assets_index(*args, **kwargs)
+
+        def counting_resolve(*args, **kwargs):
+            calls["products"] += 1
+            return original_resolve(self.config, "海风条纹T恤")
+
+        service.rule_loader.load = counting_rules
+        service.registry.build_index = counting_assets
+        service.resolve_product = counting_resolve
+
+        service.run_batch(self.config, batch_root)
+
+        self.assertEqual(calls["rules"], 1)
+        self.assertEqual(calls["assets"], 1)
+        self.assertEqual(calls["products"], 2)
 
     def test_pipeline_service_formats_batch_summary_for_ui(self) -> None:
         batch_root = self.root / "batch_inputs"
@@ -825,18 +1702,27 @@ class PipelineTestCase(unittest.TestCase):
         template = build_starter_comfyui_template()
 
         self.assertEqual(template["engine_mode"], "comfyui_http")
+        self.assertEqual(template["views"], ["front", "back", "side"])
         template_text = json.dumps(template, ensure_ascii=False)
         self.assertEqual(template["prompt_template"]["20"]["class_type"], "VAEEncode")
         self.assertEqual(template["prompt_template"]["20"]["inputs"]["pixels"], ["11", 0])
         for token in [
-            "{{input.product_front}}",
-            "{{model.reference}}",
             "{{scene.background}}",
             "{{job.scene_id}}",
+            "{{job.view}}",
             "{{job.product_name}}",
+            "{{input.product_view}}",
+            "{{input.model_view}}",
             "{{rule.light}}",
             "{{rule.elements}}",
             "{{rule.focus}}",
+            "{{prompt.positive}}",
+            "{{prompt.negative}}",
+            "{{anchor.rules}}",
+            "{{model.prompt}}",
+            "{{model.constraints}}",
+            "{{scene.prompt}}",
+            "{{scene.constraints}}",
         ]:
             self.assertIn(token, template_text)
 
@@ -990,6 +1876,275 @@ class PipelineTestCase(unittest.TestCase):
 
         self.assertIn("腊肠", assets.models_by_breed)
         self.assertIn("户外街景", assets.scenes_by_name)
+
+    def test_audit_outputs_marks_successful_outputs_pending_manual_review(self) -> None:
+        service = PipelineService()
+        run_summary = service.run(self.config, self.input_root, "SKU-001")
+
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+        manifest_path = service.write_review_manifest(self.config, report)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(run_summary.succeeded, 4)
+        self.assertTrue(report.passed)
+        self.assertEqual(report.total, 4)
+        self.assertEqual(report.ready_for_review, 4)
+        self.assertTrue(all(item.review_status == "pending_review" for item in report.items))
+        self.assertEqual(manifest["summary"]["pending_review"], 4)
+        self.assertEqual(manifest["items"][0]["manual_status"], "")
+        self.assertEqual(manifest["items"][0]["input_root"], str(self.input_root))
+
+    def test_audit_outputs_marks_missing_output_for_regeneration(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        first_output = next(self.output_root.rglob("*.png"))
+        first_output.unlink()
+
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+
+        self.assertFalse(report.passed)
+        self.assertEqual(report.needs_regeneration, 1)
+        missing_items = [item for item in report.items if item.review_status == "needs_regeneration"]
+        self.assertEqual(len(missing_items), 1)
+        self.assertIn("OUTPUT_MISSING", missing_items[0].issues)
+
+    def test_audit_outputs_flags_low_product_reference_similarity(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        outputs = list(self.output_root.rglob("*.png"))
+        for output in outputs:
+            view = "back" if "-back" in output.name else "side" if "-side" in output.name else "front"
+            with Image.open(self.input_root / f"product_{view}.png") as image:
+                image.convert("RGB").save(output)
+        first_output = outputs[0]
+        make_image(first_output, "black")
+
+        report = service.audit_outputs(
+            self.config,
+            min_width=16,
+            min_height=16,
+            min_product_similarity=0.95,
+        )
+        flagged = [item for item in report.items if "PRODUCT_REFERENCE_LOW_SIMILARITY" in item.issues]
+
+        self.assertFalse(report.passed)
+        self.assertEqual(len(flagged), 1)
+        self.assertLess(flagged[0].product_similarity_score, 0.95)
+
+    def test_audit_outputs_flags_view_anchor_mismatch_with_visual_classifier(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        output_names = [output.name for output in self.output_root.rglob("*.png")]
+        classifier = StubBundleClassifier({name: ("model", "side", 0.92) for name in output_names})
+
+        report = service.audit_outputs(
+            self.config,
+            min_width=16,
+            min_height=16,
+            view_classifier=classifier,
+        )
+        flagged = [item for item in report.items if item.view == "front"]
+
+        self.assertFalse(report.passed)
+        self.assertTrue(flagged)
+        self.assertTrue(all("VIEW_ANCHOR_MISMATCH" in item.issues for item in flagged))
+        self.assertEqual(flagged[0].detected_view, "side")
+        self.assertEqual(flagged[0].detected_subject, "model")
+        self.assertEqual(flagged[0].view_confidence, 0.92)
+
+    def test_review_manifest_includes_visual_anchor_audit_fields(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        classifier = StubBundleClassifier({output.name: ("model", "front", 0.88) for output in self.output_root.rglob("*.png")})
+
+        report = service.audit_outputs(
+            self.config,
+            min_width=16,
+            min_height=16,
+            view_classifier=classifier,
+        )
+        manifest_path = service.write_review_manifest(self.config, report)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        item = manifest["items"][0]
+
+        self.assertIn("detected_subject", item)
+        self.assertIn("detected_view", item)
+        self.assertIn("view_confidence", item)
+
+    def test_export_review_manifest_csv_writes_operational_columns(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+        service.write_review_manifest(self.config, report)
+
+        csv_path = service.export_review_manifest_csv(self.config)
+        rows = list(csv.DictReader(csv_path.open(newline="", encoding="utf-8-sig")))
+
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]["product_name"], "海风条纹T恤")
+        self.assertIn("review_status", rows[0])
+        self.assertIn("detected_view", rows[0])
+        self.assertIn("output_path", rows[0])
+
+    def test_update_review_manifest_status_marks_item_and_recomputes_summary(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+        service.write_review_manifest(self.config, report)
+        job_id = report.items[0].job_id
+
+        manifest_path = service.update_review_manifest_status(
+            self.config,
+            job_id=job_id,
+            manual_status="approved",
+            note="可上架",
+        )
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        updated = [item for item in payload["items"] if item["job_id"] == job_id][0]
+
+        self.assertEqual(updated["manual_status"], "approved")
+        self.assertEqual(updated["review_status"], "approved")
+        self.assertEqual(updated["review_note"], "可上架")
+        self.assertEqual(payload["summary"]["approved"], 1)
+        self.assertEqual(payload["summary"]["pending_review"], 3)
+
+    def test_update_review_manifest_status_can_request_regeneration(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+        service.write_review_manifest(self.config, report)
+        job_id = report.items[0].job_id
+
+        service.update_review_manifest_status(self.config, job_id=job_id, manual_status="regenerate", note="衣服正面不一致")
+        payload = json.loads((self.log_root / "review_manifest.json").read_text(encoding="utf-8"))
+        updated = [item for item in payload["items"] if item["job_id"] == job_id][0]
+
+        self.assertEqual(updated["review_status"], "needs_regeneration")
+        self.assertIn("MANUAL_REGENERATE", updated["issues"])
+        self.assertEqual(payload["summary"]["needs_regeneration"], 1)
+
+    def test_regenerate_review_items_reruns_only_manual_regenerate_jobs(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+        service.write_review_manifest(self.config, report)
+        job_id = report.items[0].job_id
+        service.update_review_manifest_status(self.config, job_id=job_id, manual_status="regenerate", note="需要重出")
+
+        summary = service.regenerate_review_items(self.config, adapter=WorkflowAdapter(), min_width=16, min_height=16)
+
+        self.assertEqual(summary.total, 1)
+        self.assertEqual(summary.succeeded, 1)
+        payload = json.loads((self.log_root / "review_manifest.json").read_text(encoding="utf-8"))
+        updated = [item for item in payload["items"] if item["job_id"] == job_id][0]
+        self.assertEqual(updated["manual_status"], "")
+        self.assertEqual(updated["review_status"], "pending_review")
+        self.assertNotIn("MANUAL_REGENERATE", updated["issues"])
+
+    def test_regenerate_review_items_can_include_auto_failed_audit_items(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        first_output = next(self.output_root.rglob("*.png"))
+        first_output.unlink()
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+        service.write_review_manifest(self.config, report)
+
+        default_summary = service.regenerate_review_items(self.config, adapter=WorkflowAdapter(), min_width=16, min_height=16)
+        include_summary = service.regenerate_review_items(
+            self.config,
+            adapter=WorkflowAdapter(),
+            min_width=16,
+            min_height=16,
+            include_auto_failed=True,
+        )
+
+        self.assertEqual(default_summary.total, 0)
+        self.assertEqual(include_summary.total, 1)
+        self.assertEqual(include_summary.succeeded, 1)
+        payload = json.loads((self.log_root / "review_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["summary"]["needs_regeneration"], 0)
+
+    def test_preview_review_regeneration_plan_lists_requested_items_without_running(self) -> None:
+        service = PipelineService()
+        service.run(self.config, self.input_root, "SKU-001")
+        first_output = next(self.output_root.rglob("*.png"))
+        first_output.unlink()
+        report = service.audit_outputs(self.config, min_width=16, min_height=16)
+        service.write_review_manifest(self.config, report)
+
+        default_plan = service.preview_review_regeneration_plan(self.config)
+        include_plan = service.preview_review_regeneration_plan(self.config, include_auto_failed=True)
+
+        self.assertEqual(default_plan.total, 0)
+        self.assertEqual(include_plan.total, 1)
+        self.assertTrue(include_plan.include_auto_failed)
+        self.assertEqual(include_plan.items[0].review_status, "needs_regeneration")
+        self.assertIn("OUTPUT_MISSING", include_plan.items[0].issues)
+
+    def test_build_asset_prompt_libraries_preserves_existing_entries_and_adds_missing_assets(self) -> None:
+        model_library_path = self.model_root / "模特风格解析库.json"
+        model_library_path.write_text(
+            json.dumps(
+                {
+                    "models": {
+                        "dachshund-main": {
+                            "positive_prompt": "人工确认的腊肠犬固定模特描述",
+                            "style_constraints": "人工确认的稳定约束",
+                        }
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        result = PipelineService().build_asset_prompt_libraries(self.config)
+        model_payload = json.loads(model_library_path.read_text(encoding="utf-8"))
+        scene_payload = json.loads((self.scene_root / "场景风格解析库.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(result.models_added, 2)
+        self.assertEqual(result.scenes_added, 2)
+        self.assertEqual(model_payload["models"]["dachshund-main"]["positive_prompt"], "人工确认的腊肠犬固定模特描述")
+        self.assertIn("贵宾", model_payload["models"]["poodle-main"]["positive_prompt"])
+        self.assertIn("固定", model_payload["models"]["poodle-main"]["style_constraints"])
+        self.assertIn("阳台绿植", scene_payload["scenes"]["阳台绿植"]["positive_prompt"])
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_readiness_check_reports_engine_assets_inputs_and_job_count(self) -> None:
+        openai_file = self.workflow_root / "openai_missing_key.json"
+        openai_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "openai-image",
+                    "engine_mode": "openai_image_edit",
+                    "views": ["front", "back", "side"],
+                    "prompt_template": "{{job.product_name}}",
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        config = AppConfig(
+            general_rules_path=self.config.general_rules_path,
+            pipeline_rules_path=self.config.pipeline_rules_path,
+            product_data_path=self.config.product_data_path,
+            model_library_path=self.config.model_library_path,
+            scene_library_path=self.config.scene_library_path,
+            output_root=self.config.output_root,
+            log_root=self.config.log_root,
+            workflow_template_path=openai_file,
+        )
+
+        report = PipelineService().readiness_check(config, self.input_root, "SKU-001")
+        text = PipelineService.format_readiness_report(report)
+
+        self.assertFalse(report.ready)
+        self.assertEqual(report.engine_mode, "openai_image_edit")
+        self.assertEqual(report.job_count, 6)
+        self.assertGreaterEqual(report.model_asset_count, 3)
+        self.assertGreaterEqual(report.scene_asset_count, 2)
+        self.assertTrue(any(issue.code == "OPENAI_API_KEY_MISSING" for issue in report.issues))
+        self.assertIn("生产就绪: 否", text)
 
 
 if __name__ == "__main__":

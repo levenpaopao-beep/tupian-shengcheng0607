@@ -80,7 +80,7 @@ class ProductCatalog:
     def _infer_category(product_name: str, raw_category: str) -> str:
         if "背心" in product_name:
             return "外套系列"
-        if "T恤" in product_name:
+        if ProductCatalog._is_half_body_top(product_name):
             return "春夏休闲上衣"
         if raw_category:
             return raw_category.split("/")[0]
@@ -98,8 +98,12 @@ class ProductCatalog:
     def _infer_subcategory(product_name: str, category: str) -> str:
         if "背心" in product_name:
             return "马甲"
-        if "T恤" in product_name:
+        if ProductCatalog._is_half_body_top(product_name):
             return "春夏T恤"
         if category == "外套系列":
             return "马甲"
         return product_name
+
+    @staticmethod
+    def _is_half_body_top(product_name: str) -> bool:
+        return any(token in product_name for token in ["T恤", "打底衫", "打底", "衬衫", "上衣"])

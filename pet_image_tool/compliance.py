@@ -11,6 +11,7 @@ class ComplianceValidator:
         chosen_species: str,
         chosen_breed: str,
         scene_name: str,
+        validate_scene: bool = True,
     ) -> ValidationResult:
         reasons: list[str] = []
         category_rule = rules.category_rules.get(product.subcategory)
@@ -27,7 +28,7 @@ class ComplianceValidator:
         if chosen_species == "cat" and "四脚" in category_rule.constraints:
             reasons.append("猫咪不可生成四脚服饰")
 
-        if scene_name not in category_rule.scene_names:
+        if validate_scene and scene_name not in category_rule.scene_names:
             reasons.append(f"场景不匹配: {scene_name}")
 
         return ValidationResult(passed=not reasons, reasons=reasons)
