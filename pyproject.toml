@@ -10,6 +10,8 @@ requires-python = ">=3.11"
 dependencies = [
   "Pillow",
   "PySide6",
+  "torch",
+  "transformers",
 ]
 
 [tool.setuptools.packages.find]

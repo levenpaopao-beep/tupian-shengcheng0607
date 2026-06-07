@@ -36,6 +36,24 @@ def make_image(path: Path, color: str) -> None:
     Image.new("RGB", (32, 32), color=color).save(path)
 
 
+class StubBundleClassifier:
+    def __init__(self, mapping: dict[str, tuple[str, str, float]]) -> None:
+        self.mapping = mapping
+
+    def classify_bundle(self, images):
+        by_name = {path.name: path for path in images}
+        subjects = {}
+        for name, (subject, view, score) in self.mapping.items():
+            subjects[str(by_name[name])] = {
+                "subject": subject,
+                "view": view,
+                "score": score,
+                "subject_score": score,
+                "decision_source": "stub",
+            }
+        return {"subjects": subjects}
+
+
 class PipelineTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -638,7 +656,20 @@ class PipelineTestCase(unittest.TestCase):
         ]:
             make_image(product_dir / name, color)
 
-        bundle = prepare_product_folder(product_dir, output_root)
+        bundle = prepare_product_folder(
+            product_dir,
+            output_root,
+            classifier=StubBundleClassifier(
+                {
+                    "PIC_9454.JPG": ("product", "front", 0.91),
+                    "PIC_9455.JPG": ("product", "side", 0.92),
+                    "PIC_9457.JPG": ("product", "back", 0.93),
+                    "PIC_9509.JPG": ("model", "back", 0.94),
+                    "PIC_9511.JPG": ("model", "side", 0.95),
+                    "PIC_9513.JPG": ("model", "front", 0.96),
+                }
+            ),
+        )
 
         self.assertIsInstance(bundle, PreparedInputBundle)
         self.assertEqual(bundle.product_name, "彩虹流苏小背心")
@@ -665,7 +696,20 @@ class PipelineTestCase(unittest.TestCase):
         for name, color in source_colors.items():
             make_image(product_dir / name, color)
 
-        bundle = prepare_product_folder(product_dir, output_root)
+        bundle = prepare_product_folder(
+            product_dir,
+            output_root,
+            classifier=StubBundleClassifier(
+                {
+                    "架子正背.png": ("product", "front", 0.96),
+                    "架子背侧.png": ("product", "side", 0.95),
+                    "架子胸前.png": ("product", "back", 0.94),
+                    "模特正面.png": ("model", "front", 0.97),
+                    "模特侧面.png": ("model", "side", 0.93),
+                    "模特侧背.png": ("model", "back", 0.92),
+                }
+            ),
+        )
 
         self.assertEqual(Image.open(bundle.input_root / "product_front.png").getpixel((0, 0)), (255, 0, 0))
         self.assertEqual(Image.open(bundle.input_root / "product_side.png").getpixel((0, 0)), (255, 165, 0))
@@ -673,6 +717,76 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(Image.open(bundle.input_root / "model_front.png").getpixel((0, 0)), (0, 128, 0))
         self.assertEqual(Image.open(bundle.input_root / "model_side.png").getpixel((0, 0)), (0, 0, 255))
         self.assertEqual(Image.open(bundle.input_root / "model_back.png").getpixel((0, 0)), (128, 0, 128))
+
+    def test_prepare_product_folder_uses_visual_view_mapping_over_filename(self) -> None:
+        raw_root = self.root / "raw_visual"
+        output_root = self.root / "prepared_visual"
+        product_dir = raw_root / "彩虹流苏小背心"
+        product_dir.mkdir(parents=True)
+        source_colors = {
+            "x1.png": "red",
+            "x2.png": "orange",
+            "x3.png": "yellow",
+            "x4.png": "green",
+            "x5.png": "blue",
+            "x6.png": "purple",
+        }
+        for name, color in source_colors.items():
+            make_image(product_dir / name, color)
+
+        bundle = prepare_product_folder(
+            product_dir,
+            output_root,
+            classifier=StubBundleClassifier(
+                {
+                    "x1.png": ("product", "side", 0.93),
+                    "x2.png": ("product", "back", 0.95),
+                    "x3.png": ("product", "front", 0.96),
+                    "x4.png": ("model", "back", 0.91),
+                    "x5.png": ("model", "front", 0.97),
+                    "x6.png": ("model", "side", 0.94),
+                }
+            ),
+        )
+
+        self.assertEqual(Image.open(bundle.input_root / "product_front.png").getpixel((0, 0)), (255, 255, 0))
+        self.assertEqual(Image.open(bundle.input_root / "product_side.png").getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(Image.open(bundle.input_root / "product_back.png").getpixel((0, 0)), (255, 165, 0))
+        self.assertEqual(Image.open(bundle.input_root / "model_front.png").getpixel((0, 0)), (0, 0, 255))
+        self.assertEqual(Image.open(bundle.input_root / "model_side.png").getpixel((0, 0)), (128, 0, 128))
+        self.assertEqual(Image.open(bundle.input_root / "model_back.png").getpixel((0, 0)), (0, 128, 0))
+        self.assertTrue((bundle.input_root / "view_report.json").exists())
+
+    def test_prepare_product_folder_rejects_duplicate_visual_views(self) -> None:
+        raw_root = self.root / "raw_duplicate_visual"
+        output_root = self.root / "prepared_duplicate_visual"
+        product_dir = raw_root / "彩虹流苏小背心"
+        product_dir.mkdir(parents=True)
+        for name, color in [
+            ("a.png", "red"),
+            ("b.png", "orange"),
+            ("c.png", "yellow"),
+            ("d.png", "green"),
+            ("e.png", "blue"),
+            ("f.png", "purple"),
+        ]:
+            make_image(product_dir / name, color)
+
+        with self.assertRaisesRegex(ValueError, "视角"):
+            prepare_product_folder(
+                product_dir,
+                output_root,
+                classifier=StubBundleClassifier(
+                    {
+                        "a.png": ("product", "front", 0.92),
+                        "b.png": ("product", "front", 0.91),
+                        "c.png": ("product", "back", 0.90),
+                        "d.png": ("model", "front", 0.95),
+                        "e.png": ("model", "side", 0.94),
+                        "f.png": ("model", "back", 0.93),
+                    }
+                ),
+            )
 
     def test_bootstrap_workspace_creates_missing_operational_dirs(self) -> None:
         project_root = self.root / "project"

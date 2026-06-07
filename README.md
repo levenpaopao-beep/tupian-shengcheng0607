@@ -140,16 +140,18 @@ curl -L --continue-at - \
   --prepared-root "/Users/levenwong/Documents/产品图片生成/sample_inputs"
 ```
 
-如果原始图已按中文视角重命名，程序优先按语义映射：
+程序会先生成 `view_report.json`，把每张图判定成：
 
-1. `架子正背.*` -> `product_front.png`
-2. `架子背侧.*` -> `product_side.png`
-3. `架子胸前.*` -> `product_back.png`
-4. `模特正面.*` -> `model_front.png`
-5. `模特侧面.*` -> `model_side.png`
-6. `模特侧背.*` -> `model_back.png`
+1. `subject=product|model`
+2. `view=front|side|back`
 
-如果没有这些命名，才回退到旧的 6 张图片字典序映射。
+准备阶段的判定规则：
+
+1. 先以实拍宠物模特图的面部和身体朝向判定 `front / side / back`
+2. 再把同视角的人形架产品图绑定到 `product_front / product_side / product_back`
+3. 如果某个视角重复、缺失或冲突，直接拦截，不进入出图
+
+当前代码保留了中文命名和旧字典序的兜底逻辑，目的是在视觉分类依赖不可用时仍能整理素材；正常生产应以 `view_report.json` 的视觉判定结果为准。
 
 ## 命令行批跑
 
