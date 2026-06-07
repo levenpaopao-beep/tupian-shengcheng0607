@@ -94,6 +94,20 @@ PYTHONPATH=. /Users/levenwong/.cache/codex-runtimes/codex-primary-runtime/depend
 ./.venv/bin/python -m pet_image_tool --list-comfyui-models "http://127.0.0.1:8188"
 ```
 
+当前验证过的 checkpoint 放置位置：
+
+```text
+runtime/ComfyUI/models/checkpoints/v1-5-pruned-emaonly-fp16.safetensors
+```
+
+下载源可使用 Hugging Face 原站或镜像：
+
+```bash
+curl -L --continue-at - \
+  --output runtime/ComfyUI/models/checkpoints/v1-5-pruned-emaonly-fp16.safetensors \
+  "https://hf-mirror.com/Comfy-Org/stable-diffusion-v1-5-archive/resolve/main/v1-5-pruned-emaonly-fp16.safetensors"
+```
+
 ## 切到 Starter 工作流
 
 把当前配置切到自带的 starter 模板：

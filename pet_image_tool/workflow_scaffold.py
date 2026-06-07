@@ -6,6 +6,9 @@ def build_starter_comfyui_template() -> dict:
         "workflow_id": "comfyui-starter-pet-scene",
         "engine_mode": "comfyui_http",
         "endpoint": "http://127.0.0.1:8188/prompt",
+        "upload_inputs": True,
+        "history_timeout_seconds": 900,
+        "history_poll_interval_seconds": 2,
         "starter_only": True,
         "description": "Self-generated starter ComfyUI API workflow scaffold for pet apparel scene generation.",
         "supported_subcategories": ["春夏T恤", "马甲"],
@@ -21,7 +24,7 @@ def build_starter_comfyui_template() -> dict:
             "3": {
                 "class_type": "CheckpointLoaderSimple",
                 "inputs": {
-                    "ckpt_name": "REPLACE_WITH_YOUR_CHECKPOINT.safetensors",
+                    "ckpt_name": "v1-5-pruned-emaonly-fp16.safetensors",
                 },
             },
             "6": {

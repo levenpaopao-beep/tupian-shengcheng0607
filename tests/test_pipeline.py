@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
@@ -319,6 +320,171 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(payload["client_id"], job.job_id)
         self.assertEqual(payload["prompt"]["10"]["inputs"]["product_image"], str(job.input_images["product_front"]))
         self.assertEqual(payload["prompt"]["11"]["inputs"]["scene_name"], job.scene_id)
+
+    @patch("pet_image_tool.workflow.time.sleep", return_value=None)
+    @patch("pet_image_tool.workflow.request.urlopen")
+    def test_workflow_adapter_downloads_comfyui_history_output(self, mock_urlopen, _mock_sleep) -> None:
+        loader = RuleLoader()
+        rules = loader.load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        catalog = ProductCatalog()
+        product = catalog.get(self.product_csv, "SKU-001")
+        registry = AssetRegistry()
+        assets = registry.build_index(self.model_root, self.scene_root, self.input_root)
+        planner = JobPlanner()
+        job = planner.plan(product, rules, assets, self.output_root)[0]
+        comfy_file = self.workflow_root / "comfyui_template.json"
+        comfy_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "history_timeout_seconds": 2,
+                    "history_poll_interval_seconds": 0,
+                    "prompt_template": {
+                        "1": {"class_type": "SaveImage", "inputs": {"images": ["2", 0]}},
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        class _Response:
+            def __init__(self, body: bytes):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return self.body
+
+        def fake_urlopen(req, timeout=0):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/prompt"):
+                return _Response(json.dumps({"prompt_id": "abc-123"}).encode("utf-8"))
+            if url.endswith("/history/abc-123"):
+                return _Response(
+                    json.dumps(
+                        {
+                            "abc-123": {
+                                "outputs": {
+                                    "1": {
+                                        "images": [
+                                            {
+                                                "filename": "pet_scene_00001_.png",
+                                                "subfolder": "",
+                                                "type": "output",
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    ).encode("utf-8")
+                )
+            parsed = urlparse(url)
+            if parsed.path == "/view":
+                query = parse_qs(parsed.query)
+                self.assertEqual(query["filename"][0], "pet_scene_00001_.png")
+                return _Response(b"\x89PNG\r\n\x1a\nfake")
+            raise AssertionError(f"unexpected url {url}")
+
+        mock_urlopen.side_effect = fake_urlopen
+        adapter = WorkflowAdapter()
+
+        result = adapter.run(job, comfy_file)
+
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.output_files, [job.output_path])
+        self.assertEqual(job.output_path.read_bytes(), b"\x89PNG\r\n\x1a\nfake")
+
+    @patch("pet_image_tool.workflow.time.sleep", return_value=None)
+    @patch("pet_image_tool.workflow.request.urlopen")
+    def test_workflow_adapter_uploads_local_images_before_prompt(self, mock_urlopen, _mock_sleep) -> None:
+        loader = RuleLoader()
+        rules = loader.load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root)[0]
+        comfy_file = self.workflow_root / "comfyui_template.json"
+        comfy_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "upload_inputs": True,
+                    "history_timeout_seconds": 2,
+                    "history_poll_interval_seconds": 0,
+                    "prompt_template": {
+                        "10": {"class_type": "LoadImage", "inputs": {"image": "{{input.product_front}}"}},
+                        "11": {"class_type": "LoadImage", "inputs": {"image": "{{model.reference}}"}},
+                        "23": {"class_type": "SaveImage", "inputs": {"images": ["22", 0]}},
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        submitted_prompts: list[dict] = []
+        upload_count = 0
+
+        class _Response:
+            def __init__(self, body: bytes):
+                self.body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return self.body
+
+        def fake_urlopen(req, timeout=0):
+            nonlocal upload_count
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url.endswith("/upload/image"):
+                upload_count += 1
+                return _Response(json.dumps({"name": f"uploaded_{upload_count}.png"}).encode("utf-8"))
+            if url.endswith("/prompt"):
+                submitted_prompts.append(json.loads(req.data.decode("utf-8"))["prompt"])
+                return _Response(json.dumps({"prompt_id": "abc-123"}).encode("utf-8"))
+            if url.endswith("/history/abc-123"):
+                return _Response(
+                    json.dumps(
+                        {
+                            "abc-123": {
+                                "outputs": {
+                                    "23": {
+                                        "images": [
+                                            {"filename": "out.png", "subfolder": "", "type": "output"}
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    ).encode("utf-8")
+                )
+            if urlparse(url).path == "/view":
+                return _Response(b"\x89PNG\r\n\x1a\nfake")
+            raise AssertionError(f"unexpected url {url}")
+
+        mock_urlopen.side_effect = fake_urlopen
+
+        result = WorkflowAdapter().run(job, comfy_file)
+
+        self.assertEqual(result.status, "success")
+        self.assertGreaterEqual(upload_count, 2)
+        self.assertEqual(submitted_prompts[0]["10"]["inputs"]["image"], "uploaded_1.png")
+        self.assertTrue(submitted_prompts[0]["11"]["inputs"]["image"].startswith("uploaded_"))
+        self.assertNotIn(str(self.model_root), submitted_prompts[0]["11"]["inputs"]["image"])
 
     def test_archive_service_creates_three_level_output_tree(self) -> None:
         archive = ArchiveService()
