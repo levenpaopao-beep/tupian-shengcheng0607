@@ -58,8 +58,10 @@ class RuleLoader:
             parts = [part.strip() for part in line.strip("|").split("|")]
             if len(parts) < 9:
                 continue
-            category, subcategory, model_rule, scenes, _light, _elements, _style, _focus, constraints = parts[:9]
+            category, subcategory, model_rule, scenes, light, elements, style, focus, constraints = parts[:9]
             scene_names = re.findall(r"场景\d+：([^<]+)", scenes)
+            light_profiles = self._parse_numbered_cells(light)
+            scene_elements = self._parse_numbered_cells(elements)
             preferred_breeds = self._parse_preferred_breeds(model_rule)
             banned_breeds = self._parse_banned_breeds(model_rule + constraints)
             rules[subcategory] = CategoryRule(
@@ -69,8 +71,20 @@ class RuleLoader:
                 banned_breeds=banned_breeds,
                 scene_names=scene_names,
                 constraints=constraints,
+                light_profiles=light_profiles,
+                scene_elements=scene_elements,
+                visual_style=style,
+                focus=focus,
             )
         return rules
+
+    @staticmethod
+    def _parse_numbered_cells(text: str) -> list[str]:
+        cleaned = text.replace("<br>", "\n")
+        matches = re.findall(r"(?:^|\n)\s*\d+[.．、]\s*([^\n]+)", cleaned)
+        if matches:
+            return [match.strip() for match in matches]
+        return [item.strip() for item in cleaned.split("\n") if item.strip()]
 
     @staticmethod
     def _parse_preferred_breeds(model_rule: str) -> list[str]:

@@ -31,9 +31,12 @@ def build_starter_comfyui_template() -> dict:
                 "class_type": "CLIPTextEncode",
                 "inputs": {
                     "text": (
-                        "pet apparel ecommerce scene, {{job.product_name}}, {{job.scene_id}}, "
-                        "use the scene image as background reference, use the model image as pet appearance reference, "
-                        "keep clothing details faithful to the product image"
+                        "commercial ecommerce pet apparel photo, one {{job.model_breed}} dog model wearing {{job.product_name}}, "
+                        "{{job.subcategory}}, scene: {{rule.scene}}, mapped asset scene: {{job.scene_id}}, "
+                        "lighting: {{rule.light}}, props and background: {{rule.elements}}, visual style: {{rule.style}}, "
+                        "product focus: {{rule.focus}}, constraints: {{rule.constraints}}, "
+                        "preserve the dog pose, body shape, facial identity, fur color, garment silhouette, rainbow fringe vest details, "
+                        "sharp product texture, natural fit, realistic shadows, clean composition, ecommerce catalog quality"
                     ),
                     "clip": ["3", 1],
                 },
@@ -64,11 +67,10 @@ def build_starter_comfyui_template() -> dict:
                 },
             },
             "20": {
-                "class_type": "EmptyLatentImage",
+                "class_type": "VAEEncode",
                 "inputs": {
-                    "width": 1024,
-                    "height": 1024,
-                    "batch_size": 1,
+                    "pixels": ["11", 0],
+                    "vae": ["3", 2],
                 },
             },
             "21": {
@@ -79,7 +81,7 @@ def build_starter_comfyui_template() -> dict:
                     "cfg": 6.5,
                     "sampler_name": "euler",
                     "scheduler": "normal",
-                    "denoise": 0.82,
+                    "denoise": 0.38,
                     "model": ["3", 0],
                     "positive": ["6", 0],
                     "negative": ["7", 0],

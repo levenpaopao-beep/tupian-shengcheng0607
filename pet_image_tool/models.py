@@ -24,6 +24,10 @@ class CategoryRule:
     banned_breeds: list[str]
     scene_names: list[str]
     constraints: str
+    light_profiles: list[str] = field(default_factory=list)
+    scene_elements: list[str] = field(default_factory=list)
+    visual_style: str = ""
+    focus: str = ""
 
 
 @dataclass(slots=True)

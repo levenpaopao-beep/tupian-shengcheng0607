@@ -140,16 +140,16 @@ curl -L --continue-at - \
   --prepared-root "/Users/levenwong/Documents/产品图片生成/sample_inputs"
 ```
 
-当前整理规则是**按文件名字典序排序后映射**，对应关系为：
+如果原始图已按中文视角重命名，程序优先按语义映射：
 
-1. 第 1 张 -> `product_front.png`
-2. 第 2 张 -> `product_side.png`
-3. 第 3 张 -> `product_back.png`
-4. 第 4 张 -> `model_back.png`
-5. 第 5 张 -> `model_side.png`
-6. 第 6 张 -> `model_front.png`
+1. `架子正背.*` -> `product_front.png`
+2. `架子背侧.*` -> `product_side.png`
+3. `架子胸前.*` -> `product_back.png`
+4. `模特正面.*` -> `model_front.png`
+5. `模特侧面.*` -> `model_side.png`
+6. `模特侧背.*` -> `model_back.png`
 
-这条规则适合你当前这批 `PIC_9454 ~ PIC_9513` 的拍摄顺序。如果后续批次的拍摄顺序不同，需要再调整理规则。
+如果没有这些命名，才回退到旧的 6 张图片字典序映射。
 
 ## 命令行批跑
 

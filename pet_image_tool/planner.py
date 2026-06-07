@@ -20,7 +20,7 @@ class JobPlanner:
 
         chosen_model = self._select_model(product, category_rule.preferred_breeds, rules, assets)
         jobs: list[RenderJob] = []
-        for rule_scene_name in category_rule.scene_names:
+        for index, rule_scene_name in enumerate(category_rule.scene_names):
             scene_name = self._resolve_scene_name(rule_scene_name, assets)
             validation = self.validator.validate(product, rules, chosen_model.species, chosen_model.breed, rule_scene_name)
             if not validation.passed:
@@ -43,6 +43,11 @@ class JobPlanner:
                         "style": product.style,
                         "scene": scene_name,
                         "rule_scene": rule_scene_name,
+                        "rule_light": self._value_at(category_rule.light_profiles, index),
+                        "rule_elements": self._value_at(category_rule.scene_elements, index),
+                        "rule_visual_style": category_rule.visual_style,
+                        "rule_focus": category_rule.focus,
+                        "rule_constraints": category_rule.constraints,
                         "scene_background": str(assets.scenes_by_name[scene_name].background_image),
                         "model_reference": str(chosen_model.reference_image),
                     },
@@ -77,3 +82,11 @@ class JobPlanner:
         if not available:
             raise ValueError(f"No scene assets available for {rule_scene_name}")
         return available[0]
+
+    @staticmethod
+    def _value_at(values: list[str], index: int) -> str:
+        if not values:
+            return ""
+        if index < len(values):
+            return values[index]
+        return values[-1]

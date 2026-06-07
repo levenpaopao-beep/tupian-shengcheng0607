@@ -173,6 +173,8 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(rules.retry_limit, 1)
         self.assertIn("春夏T恤", rules.category_rules)
         self.assertEqual(rules.category_rules["春夏T恤"].scene_names, ["阳台绿植", "沙滩度假"])
+        self.assertEqual(rules.category_rules["春夏T恤"].light_profiles, ["窗边通透顺光", "柔化正午亮光"])
+        self.assertIn("纯棉轻薄透气", rules.category_rules["春夏T恤"].focus)
         self.assertEqual(rules.dog_priority[:3], ["腊肠", "贵宾", "吉娃娃"])
         self.assertIn("德文猫", rules.allowed_cat_breeds)
 
@@ -244,6 +246,8 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(jobs[0].model_breed, "腊肠")
         self.assertEqual(jobs[0].scene_id, "阳台绿植")
         self.assertEqual(len(jobs[0].input_images), 6)
+        self.assertEqual(jobs[0].locked_params["rule_light"], "窗边通透顺光")
+        self.assertIn("白色花架", jobs[0].locked_params["rule_elements"])
 
     def test_job_planner_can_map_rule_scene_to_real_scene_asset(self) -> None:
         flat_models = self.root / "real_models"
@@ -320,6 +324,40 @@ class PipelineTestCase(unittest.TestCase):
         self.assertEqual(payload["client_id"], job.job_id)
         self.assertEqual(payload["prompt"]["10"]["inputs"]["product_image"], str(job.input_images["product_front"]))
         self.assertEqual(payload["prompt"]["11"]["inputs"]["scene_name"], job.scene_id)
+
+    def test_workflow_adapter_replaces_rule_prompt_tokens(self) -> None:
+        product = ProductCatalog().get(self.product_csv, "SKU-001")
+        rules = RuleLoader().load(self.config.general_rules_path, self.config.pipeline_rules_path)
+        assets = AssetRegistry().build_index(self.model_root, self.scene_root, self.input_root)
+        job = JobPlanner().plan(product, rules, assets, self.output_root)[0]
+        comfy_file = self.workflow_root / "comfyui_template.json"
+        comfy_file.write_text(
+            json.dumps(
+                {
+                    "workflow_id": "pet-comfy",
+                    "engine_mode": "comfyui_http",
+                    "endpoint": "http://127.0.0.1:8188/prompt",
+                    "prompt_template": {
+                        "6": {
+                            "inputs": {
+                                "text": "{{job.product_name}} {{job.subcategory}} {{rule.scene}} {{rule.light}} {{rule.elements}} {{rule.style}} {{rule.focus}} {{rule.constraints}}"
+                            }
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+        payload = WorkflowAdapter().build_comfyui_payload(job, comfy_file)
+
+        prompt_text = payload["prompt"]["6"]["inputs"]["text"]
+        self.assertIn("海风条纹T恤", prompt_text)
+        self.assertIn("春夏T恤", prompt_text)
+        self.assertIn("阳台绿植", prompt_text)
+        self.assertIn("窗边通透顺光", prompt_text)
+        self.assertIn("白色花架", prompt_text)
 
     @patch("pet_image_tool.workflow.time.sleep", return_value=None)
     @patch("pet_image_tool.workflow.request.urlopen")
@@ -611,6 +649,31 @@ class PipelineTestCase(unittest.TestCase):
         self.assertTrue((bundle.input_root / "model_back.png").exists())
         self.assertTrue((bundle.input_root / "model_side.png").exists())
 
+    def test_prepare_product_folder_maps_named_product_and_model_views(self) -> None:
+        raw_root = self.root / "raw_named"
+        output_root = self.root / "prepared_named"
+        product_dir = raw_root / "彩虹流苏小背心"
+        product_dir.mkdir(parents=True)
+        source_colors = {
+            "架子正背.png": "red",
+            "架子背侧.png": "orange",
+            "架子胸前.png": "yellow",
+            "模特正面.png": "green",
+            "模特侧面.png": "blue",
+            "模特侧背.png": "purple",
+        }
+        for name, color in source_colors.items():
+            make_image(product_dir / name, color)
+
+        bundle = prepare_product_folder(product_dir, output_root)
+
+        self.assertEqual(Image.open(bundle.input_root / "product_front.png").getpixel((0, 0)), (255, 0, 0))
+        self.assertEqual(Image.open(bundle.input_root / "product_side.png").getpixel((0, 0)), (255, 165, 0))
+        self.assertEqual(Image.open(bundle.input_root / "product_back.png").getpixel((0, 0)), (255, 255, 0))
+        self.assertEqual(Image.open(bundle.input_root / "model_front.png").getpixel((0, 0)), (0, 128, 0))
+        self.assertEqual(Image.open(bundle.input_root / "model_side.png").getpixel((0, 0)), (0, 0, 255))
+        self.assertEqual(Image.open(bundle.input_root / "model_back.png").getpixel((0, 0)), (128, 0, 128))
+
     def test_bootstrap_workspace_creates_missing_operational_dirs(self) -> None:
         project_root = self.root / "project"
         project_root.mkdir()
@@ -649,12 +712,17 @@ class PipelineTestCase(unittest.TestCase):
 
         self.assertEqual(template["engine_mode"], "comfyui_http")
         template_text = json.dumps(template, ensure_ascii=False)
+        self.assertEqual(template["prompt_template"]["20"]["class_type"], "VAEEncode")
+        self.assertEqual(template["prompt_template"]["20"]["inputs"]["pixels"], ["11", 0])
         for token in [
             "{{input.product_front}}",
             "{{model.reference}}",
             "{{scene.background}}",
             "{{job.scene_id}}",
             "{{job.product_name}}",
+            "{{rule.light}}",
+            "{{rule.elements}}",
+            "{{rule.focus}}",
         ]:
             self.assertIn(token, template_text)
 
