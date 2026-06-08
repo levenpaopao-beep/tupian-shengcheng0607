@@ -3,14 +3,23 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from .comfyui import check_comfyui_endpoint
 from .models import BatchRunSummary, RenderJob
+from .workflow_requirements import production_requirement_issues
 
 
 class RunManager:
-    def run_batch(self, jobs: list[RenderJob], adapter, workflow_template_path: Path, log_root: Path) -> BatchRunSummary:
+    def run_batch(
+        self,
+        jobs: list[RenderJob],
+        adapter,
+        workflow_template_path: Path,
+        log_root: Path,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> BatchRunSummary:
         log_root.mkdir(parents=True, exist_ok=True)
         db_path = log_root / "runs.sqlite3"
         self._ensure_schema(db_path)
@@ -23,16 +32,27 @@ class RunManager:
         succeeded = 0
         failed = 0
         for job in jobs:
+            if should_stop is not None and should_stop():
+                failed += 1
+                job.locked_params["workflow_template_path"] = str(workflow_template_path)
+                self._record(db_path, job, "failed", 0, "STOP_REQUESTED")
+                continue
             job.locked_params["workflow_template_path"] = str(workflow_template_path)
             attempts = 0
             result = None
             while attempts < 2:
+                if should_stop is not None and should_stop():
+                    break
                 attempts += 1
                 result = adapter.run(job, workflow_template_path)
                 if result.status == "success":
                     succeeded += 1
                     self._record(db_path, job, result.status, attempts, "")
                     break
+            if should_stop is not None and should_stop() and (result is None or result.status != "success"):
+                failed += 1
+                self._record(db_path, job, "failed", attempts, "STOP_REQUESTED")
+                continue
             if result and result.status != "success":
                 failed += 1
                 self._record(db_path, job, result.status, attempts, result.error_message)
@@ -40,8 +60,9 @@ class RunManager:
 
     @staticmethod
     def _preflight(workflow_template_path: Path) -> str:
-        if not workflow_template_path.exists():
-            return ""
+        requirement_issues = production_requirement_issues(workflow_template_path)
+        if requirement_issues:
+            return "; ".join(f"{issue.code}: {issue.message}" for issue in requirement_issues)
         workflow = json.loads(workflow_template_path.read_text(encoding="utf-8"))
         if workflow.get("engine_mode") == "openai_image_edit":
             if workflow.get("api_key") or os.environ.get("OPENAI_API_KEY"):

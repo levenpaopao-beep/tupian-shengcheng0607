@@ -12,6 +12,7 @@
         <div>
           <h1>宠物服装 AI 出图工具</h1>
           <p id="configSummary">正在读取本地素材库...</p>
+          <p id="workflowSummary" class="workflow-summary">正在检查本地工作流...</p>
         </div>
         <div class="root-picker">
           <input id="productRoot" type="text" value="/Users/levenwong/Downloads/产品白底图" placeholder="/Users/levenwong/Downloads/产品白底图" />
@@ -19,65 +20,192 @@
         </div>
       </header>
 
-      <section class="workspace">
-        <section class="panel product-panel">
-          <div class="panel-header">
-            <div>
-              <h2>产品图片识别</h2>
-              <span id="productCount">未扫描</span>
-            </div>
-            <button id="rescanButton" class="ghost">重新扫描</button>
-          </div>
-          <div id="products" class="product-list empty">请选择产品根目录</div>
-        </section>
+      <nav class="tabs">
+        <button class="tab active" data-tab="productionPage">生产出图</button>
+        <button class="tab" data-tab="modelPage">模特库</button>
+        <button class="tab" data-tab="scenePage">场景库</button>
+        <button class="tab" data-tab="reviewPage">输出审核</button>
+        <button class="tab" data-tab="deliveryPage">交付中心</button>
+      </nav>
 
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>选择宠物模特</h2>
-              <span>单选，本地模特库</span>
+      <section id="productionPage" class="page active">
+        <section class="workspace">
+          <section class="panel product-panel">
+            <div class="imagegen-hero">
+              <div>
+                <h2>$imagegen 正式出图</h2>
+                <p>选择产品、模特、场景和输出目录后，导出任务包；按任务包生成图片后导入审核和交付。连续失败通常是 $imagegen 服务压力或冷却限制，保留已成功图片，冷却后只补缺失项。</p>
+              </div>
+              <div class="imagegen-controls">
+                <input id="imagegenOutputRoot" type="text" value="/Users/levenwong/Documents/ai 出图" placeholder="/Users/levenwong/Documents/ai 出图" />
+                <button id="exportBatchImagegenButton" class="primary">导出 $imagegen 任务包</button>
+                <button id="imagegenBatchStatusButton" class="ghost">检查任务包状态</button>
+                <button id="importImagegenBatchButton" class="ghost">导入已生成图片</button>
+              </div>
             </div>
-          </div>
-          <div id="models" class="asset-grid"></div>
-        </section>
+            <div class="panel-header">
+              <div>
+                <h2>产品图片识别</h2>
+                <span id="productCount">未扫描</span>
+              </div>
+              <div class="panel-actions">
+                <button id="batchPreflightButton" class="ghost">ComfyUI 备用预检</button>
+                <button id="rescanButton" class="ghost">重新扫描</button>
+              </div>
+            </div>
+            <div class="workflow-hint">
+              正式出图不使用 ComfyUI。底部 ComfyUI 备用生成只用于本地备用链路，需要 127.0.0.1:8188 正在运行。
+            </div>
+            <div id="batchSummary" class="inline-status">批量状态待检查</div>
+            <div id="products" class="product-list empty">请选择产品根目录</div>
+          </section>
 
-        <section class="panel">
-          <div class="panel-header">
-            <div>
-              <h2>选择出图场景</h2>
-              <span>全部可选，手动选择即强制生成</span>
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>选择宠物模特</h2>
+                <span>单选，本地模特库</span>
+              </div>
             </div>
-            <button id="selectAllScenes" class="ghost">全选</button>
-          </div>
-          <div id="scenes" class="scene-list"></div>
+            <div id="models" class="asset-grid"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>选择出图场景</h2>
+                <span>全部可选，手动选择即强制生成</span>
+              </div>
+              <button id="selectAllScenes" class="ghost">全选</button>
+            </div>
+            <div id="scenes" class="scene-list"></div>
+          </section>
         </section>
       </section>
 
-      <section id="reviewQueue" class="review-queue">
-        <div class="review-toolbar">
-          <div>
-            <strong>输出审核</strong>
-            <span id="reviewSummary">未生成审核清单</span>
+      <section id="modelPage" class="page">
+        <section class="manager-layout">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>新增宠物模特</h2>
+                <span>上传正面、背面、侧面三视图</span>
+              </div>
+            </div>
+            <form id="modelForm" class="preset-form">
+              <input name="modelName" placeholder="模特名称，例如：奶油贵宾固定模特" required />
+              <input name="breed" placeholder="品种，例如：贵宾、吉娃娃、比熊" required />
+              <select name="species">
+                <option value="dog">狗狗</option>
+                <option value="cat">猫咪</option>
+              </select>
+              <textarea name="note" placeholder="模特特征备注，例如：奶油色卷毛，正面五官清晰"></textarea>
+              <label>正面图<input name="front" type="file" accept="image/*" required /></label>
+              <label>背面图<input name="back" type="file" accept="image/*" required /></label>
+              <label>侧面图<input name="side" type="file" accept="image/*" required /></label>
+              <button class="primary" type="submit">新增模特预设</button>
+            </form>
+          </section>
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>已有模特预设</h2>
+                <span>删除后移入 _deleted_assets</span>
+              </div>
+            </div>
+            <div id="modelPresets" class="manager-grid"></div>
+          </section>
+        </section>
+      </section>
+
+      <section id="scenePage" class="page">
+        <section class="manager-layout">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>新增出图场景</h2>
+                <span>上传一张场景图，自动生成 prompt</span>
+              </div>
+            </div>
+            <form id="sceneForm" class="preset-form">
+              <input name="sceneName" placeholder="场景名称，例如：新中式客厅" required />
+              <input name="category" placeholder="类别，例如：室内、户外、节日" />
+              <input name="defaultModelBreed" placeholder="默认模特品种，可留空" />
+              <textarea name="note" placeholder="场景备注，例如：浅木地板、米白墙面、柔和窗光"></textarea>
+              <label>场景图<input name="sceneImage" type="file" accept="image/*" required /></label>
+              <button class="primary" type="submit">新增场景预设</button>
+            </form>
+          </section>
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>已有场景预设</h2>
+                <span>删除后移入 _deleted_assets</span>
+              </div>
+            </div>
+            <div id="scenePresets" class="manager-grid"></div>
+          </section>
+        </section>
+      </section>
+
+      <section id="reviewPage" class="page">
+        <section id="reviewQueue" class="review-queue">
+          <div class="review-toolbar">
+            <div>
+              <strong>输出审核</strong>
+              <span id="reviewSummary">未生成审核清单</span>
+            </div>
+            <div class="review-actions">
+              <span id="reviewManifest"></span>
+              <label class="review-toggle">
+                <input id="auditViewAnchors" type="checkbox" />
+                <span>视角锚定</span>
+              </label>
+              <label class="review-toggle">
+                <input id="includeAutoFailed" type="checkbox" />
+                <span>自动失败</span>
+              </label>
+              <button id="auditButton" class="ghost">生成清单</button>
+              <button id="exportCsvButton" class="ghost">导出CSV</button>
+              <button id="regenerateButton" class="ghost">重出队列</button>
+              <button id="deleteAllReviewButton" class="ghost danger-link">全部删除</button>
+            </div>
           </div>
-          <div class="review-actions">
-            <span id="reviewManifest"></span>
-            <label class="review-toggle">
-              <input id="auditViewAnchors" type="checkbox" />
-              <span>视角锚定</span>
-            </label>
-            <label class="review-toggle">
-              <input id="includeAutoFailed" type="checkbox" />
-              <span>自动失败</span>
-            </label>
-            <button id="auditButton" class="ghost">生成清单</button>
-            <button id="regenerateButton" class="ghost">重出队列</button>
-          </div>
-        </div>
-        <div id="reviewItems" class="review-items"></div>
+          <div id="reviewItems" class="review-items"></div>
+        </section>
+      </section>
+
+      <section id="deliveryPage" class="page">
+        <section class="manager-layout">
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>交付包导出</h2>
+                <span>从待审核的 $imagegen 输出生成正式交付文件夹</span>
+              </div>
+            </div>
+            <form id="deliveryForm" class="preset-form">
+              <input id="deliveryProduct" name="productName" placeholder="产品名称，例如：彩虹流苏小背心" required />
+              <input id="deliveryModelBreed" name="modelBreed" placeholder="模特品种，例如：腊肠" required />
+              <input id="deliveryOutputRoot" name="outputRoot" placeholder="/Users/levenwong/Documents/ai 出图/彩虹流苏小背心/正式交付-腊肠6图" required />
+              <button class="primary" type="submit">导出并验证交付包</button>
+            </form>
+          </section>
+          <section class="panel">
+            <div class="panel-header">
+              <div>
+                <h2>交付验证</h2>
+                <span>检查 manifest、6 图、QA 图和质检标准</span>
+              </div>
+              <button id="validateDeliveryButton" class="ghost">验证当前路径</button>
+            </div>
+            <div id="deliveryStatus" class="delivery-status">尚未验证</div>
+          </section>
+        </section>
       </section>
 
       <footer class="runbar">
-        <button id="runButton" class="primary">开始生成图片</button>
+        <button id="runButton" class="primary">ComfyUI 备用生成</button>
         <div class="progress-block">
           <div class="progress-track"><div id="progressFill"></div></div>
           <div id="statusText">待开始</div>

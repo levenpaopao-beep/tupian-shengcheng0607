@@ -151,7 +151,14 @@ class ScenePresetStore:
         scene_dir = scene_root / clean_name
         if not scene_dir.exists():
             return False
-        shutil.rmtree(scene_dir)
+        deleted_root = scene_root / "_deleted_assets"
+        deleted_root.mkdir(parents=True, exist_ok=True)
+        target = deleted_root / clean_name
+        index = 2
+        while target.exists():
+            target = deleted_root / f"{clean_name}-{index}"
+            index += 1
+        shutil.move(str(scene_dir), str(target))
         return True
 
     @staticmethod
@@ -285,7 +292,7 @@ def _build_negative_prompt(scene_name: str) -> str:
 
 def build_scene_positive_prompt(scene_name: str, note: str = "") -> str:
     location = f"{scene_name}，主体出现在该场景中"
-    details = note.strip()
+    details = _sanitize_scene_only_prompt(note.strip())
     consistency = "固定背景元素、固定透视角度、统一光影和色调，同一场景多次出图保持构图、光影、色调、背景元素和透视角度高度一致"
     return "，".join(part for part in [location, details, consistency] if part)
 
@@ -310,6 +317,16 @@ def _sanitize_scene_only_prompt(value: str) -> str:
         ("服装", ""),
         ("犬", ""),
         ("猫", ""),
+        ("狗狗", ""),
+        ("腊肠", ""),
+        ("贵宾", ""),
+        ("吉娃娃", ""),
+        ("比熊", ""),
+        ("法斗", ""),
+        ("德文", ""),
+        ("品种", ""),
+        ("换脸", ""),
+        ("身份漂移", ""),
         ("apparel", ""),
         ("leash", ""),
         ("limbs", ""),

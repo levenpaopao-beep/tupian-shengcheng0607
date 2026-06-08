@@ -14,7 +14,9 @@ prepared_demo/
 batch_inputs_raw/
 batch_inputs_ready/
 batch_inputs_demo/
+batch_inputs_imagegen_*/
 sample_inputs/
+web_prepared_inputs/
+*_contact.jpg
 
 config/app.yaml
-

@@ -43,6 +43,11 @@ class AssetRegistry:
                 prompt_payload = prompt_payloads.get(payload["model_id"], {})
                 prompt = str(payload.get("positive_prompt") or prompt_payload.get("positive_prompt", ""))
                 negative_prompt = str(payload.get("negative_prompt", ""))
+                view_images = {
+                    str(view): manifest.parent / str(filename)
+                    for view, filename in (payload.get("view_images") or {}).items()
+                    if filename
+                }
                 assets.append(
                     ModelAsset(
                         model_id=payload["model_id"],
@@ -52,6 +57,7 @@ class AssetRegistry:
                         root=manifest.parent,
                         reference_image=manifest.parent / str(payload.get("reference_image", "reference.png")),
                         thumbnail_image=manifest.parent / str(payload.get("thumbnail_image", "thumbnail.png")),
+                        view_images=view_images,
                         prompt=prompt,
                         style_constraints=str(prompt_payload.get("style_constraints", "")),
                         positive_prompt=prompt,

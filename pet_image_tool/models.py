@@ -61,6 +61,7 @@ class ModelAsset:
     root: Path
     reference_image: Path
     thumbnail_image: Path | None = None
+    view_images: dict[str, Path] = field(default_factory=dict)
     prompt: str = ""
     style_constraints: str = ""
     positive_prompt: str = ""
@@ -100,6 +101,16 @@ class ValidationResult:
 
 
 @dataclass(slots=True)
+class DeliveryPackageValidationReport:
+    package_root: Path
+    passed: bool
+    item_count: int
+    file_count: int
+    issues: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class RenderJob:
     job_id: str
     product_id: str
@@ -120,6 +131,7 @@ class RenderJob:
 class RenderSelection:
     model_breed: str = ""
     scene_names: list[str] = field(default_factory=list)
+    allow_scene_aliases: bool = False
 
 
 @dataclass(slots=True)

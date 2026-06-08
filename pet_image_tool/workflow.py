@@ -93,6 +93,7 @@ class WorkflowAdapter:
             "{{scene.note}}": str(job.locked_params.get("scene_note", "")),
             "{{scene.default_model}}": str(job.locked_params.get("scene_default_model", "")),
             "{{model.reference}}": str(job.locked_params.get("model_reference", "")),
+            "{{model.view_reference}}": str(job.locked_params.get("model_view_reference", job.locked_params.get("model_reference", ""))),
             "{{scene.background}}": str(job.locked_params.get("scene_background", "")),
         }
         return replacements
@@ -239,6 +240,7 @@ class WorkflowAdapter:
             "{{input.product_view}}": job.input_images.get(f"product_{job.view}", job.input_images["product_front"]),
             "{{input.model_view}}": job.input_images.get(f"model_{job.view}", job.input_images["model_front"]),
             "{{model.reference}}": Path(job.locked_params.get("model_reference", "")),
+            "{{model.view_reference}}": Path(job.locked_params.get("model_view_reference", job.locked_params.get("model_reference", ""))),
             "{{scene.background}}": Path(job.locked_params.get("scene_background", "")),
         }
         uploaded: dict[str, str] = {}

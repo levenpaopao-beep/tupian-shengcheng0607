@@ -42,17 +42,32 @@ def main() -> None:
         const="",
         help="Export review_manifest.json to CSV. Optionally provide an output path.",
     )
+    parser.add_argument(
+        "--export-imagegen-jobs",
+        nargs="?",
+        const="",
+        help="Export planned $imagegen jobs to JSONL. Optionally provide an output path.",
+    )
+    parser.add_argument("--imagegen-output-root", help="Override output root written into exported $imagegen job package")
+    parser.add_argument("--export-delivery-package", help="Export pending $imagegen review items for a product/model to a delivery folder")
+    parser.add_argument("--validate-delivery-package", help="Validate a delivery package folder after export")
     parser.add_argument("--min-output-width", type=int, default=512, help="Minimum generated image width for output audit")
     parser.add_argument("--min-output-height", type=int, default=512, help="Minimum generated image height for output audit")
     parser.add_argument("--min-product-similarity", type=float, default=0.0, help="Minimum local product-reference similarity score for output audit")
     parser.add_argument("--audit-view-anchors", action="store_true", help="Use local visual classification to verify generated front/back/side anchors")
     parser.add_argument("--preview-review-regeneration", action="store_true", help="Preview review items that would be regenerated without rendering")
     parser.add_argument("--regenerate-review-items", action="store_true", help="Rerun items marked regenerate in the review manifest")
+    parser.add_argument("--max-review-regeneration-items", type=int, help="Limit review regeneration preview/run to the first N selected items")
     parser.add_argument(
         "--include-auto-failed-review-items",
         action="store_true",
         help="When regenerating review items, include automatically failed audit items, not only manually marked regenerate items",
     )
+    parser.add_argument("--import-imagegen-output", help="Import a $imagegen output file into review_manifest.json")
+    parser.add_argument("--imagegen-prompt-summary", default="", help="Prompt summary for --import-imagegen-output traceability")
+    parser.add_argument("--imagegen-reference-image", action="append", help="Reference image used by --import-imagegen-output. Can be repeated.")
+    parser.add_argument("--scene-id", help="Scene id/name for --import-imagegen-output")
+    parser.add_argument("--view", choices=["front", "back", "side"], help="View for --import-imagegen-output")
     parser.add_argument("--build-asset-libraries", action="store_true", help="Create or supplement local model/scene prompt JSON libraries")
     parser.add_argument("--import-scene-presets", help="Import and rename recommended scene images into the configured scene library")
     parser.add_argument("--add-scene", help="Create a scene preset with this name")
@@ -87,8 +102,12 @@ def main() -> None:
         and not args.readiness_check
         and not args.audit_outputs
         and args.export_review_csv is None
+        and args.export_imagegen_jobs is None
+        and not args.export_delivery_package
+        and not args.validate_delivery_package
         and not args.preview_review_regeneration
         and not args.regenerate_review_items
+        and not args.import_imagegen_output
         and not args.build_asset_libraries
         and not args.import_scene_presets
         and not args.add_scene
@@ -152,20 +171,91 @@ def main() -> None:
         print(f"review-csv: {csv_path}")
         return
 
+    if args.export_imagegen_jobs is not None:
+        output_path = Path(args.export_imagegen_jobs) if args.export_imagegen_jobs else None
+        if args.batch_root:
+            package_path = service.export_imagegen_batch_job_package(
+                config,
+                batch_root=Path(args.batch_root),
+                output_path=output_path,
+                selection=selection,
+                max_jobs=args.max_jobs,
+                output_root=Path(args.imagegen_output_root).expanduser() if args.imagegen_output_root else None,
+            )
+        else:
+            if not args.product or not args.input_root:
+                parser.error("--export-imagegen-jobs requires --product and --input-root, or --batch-root")
+            package_path = service.export_imagegen_job_package(
+                config,
+                input_root=Path(args.input_root),
+                product_ref=args.product,
+                output_path=output_path,
+                selection=selection,
+                max_jobs=args.max_jobs,
+                output_root=Path(args.imagegen_output_root).expanduser() if args.imagegen_output_root else None,
+            )
+        print(f"imagegen-jobs: {package_path}")
+        return
+
+    if args.export_delivery_package:
+        if not args.product or not args.model_breed:
+            parser.error("--export-delivery-package requires --product and --model-breed")
+        package_root = service.export_delivery_package(
+            config,
+            product_name=args.product,
+            model_breed=args.model_breed,
+            output_root=Path(args.export_delivery_package),
+        )
+        print(f"delivery-package: {package_root}")
+        return
+
+    if args.validate_delivery_package:
+        report = service.validate_delivery_package(Path(args.validate_delivery_package))
+        print(service.format_delivery_validation_report(report))
+        return
+
     if args.preview_review_regeneration:
-        plan = service.preview_review_regeneration_plan(config, include_auto_failed=args.include_auto_failed_review_items)
+        plan = service.preview_review_regeneration_plan(
+            config,
+            include_auto_failed=args.include_auto_failed_review_items,
+            max_items=args.max_review_regeneration_items,
+        )
         print(service.format_review_regeneration_plan(plan))
         return
 
     if args.regenerate_review_items:
+        view_classifier = None
+        if args.audit_view_anchors:
+            from .view_classifier import CLIPViewClassifier
+
+            view_classifier = CLIPViewClassifier()
         summary = service.regenerate_review_items(
             config,
             min_width=args.min_output_width,
             min_height=args.min_output_height,
             min_product_similarity=args.min_product_similarity,
             include_auto_failed=args.include_auto_failed_review_items,
+            max_items=args.max_review_regeneration_items,
+            view_classifier=view_classifier,
         )
         print(f"review-regenerate total={summary.total} succeeded={summary.succeeded} failed={summary.failed}")
+        return
+
+    if args.import_imagegen_output:
+        if not args.product or not args.model_breed or not args.scene_id or not args.view or not args.input_root:
+            parser.error("--import-imagegen-output requires --product, --model-breed, --scene-id, --view, and --input-root")
+        manifest_path = service.import_imagegen_output_to_review(
+            config,
+            product_name=args.product,
+            model_breed=args.model_breed,
+            scene_id=args.scene_id,
+            view=args.view,
+            output_path=Path(args.import_imagegen_output),
+            input_root=Path(args.input_root),
+            prompt_summary=args.imagegen_prompt_summary,
+            reference_images=[Path(path) for path in args.imagegen_reference_image or []],
+        )
+        print(f"imagegen-review-import: {manifest_path}")
         return
 
     if args.build_asset_libraries:

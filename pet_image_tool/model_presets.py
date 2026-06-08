@@ -34,6 +34,8 @@ class ModelPresetStore:
         breed: str,
         note: str,
         reference_image: Path,
+        back_image: Path | None = None,
+        side_image: Path | None = None,
         positive_prompt: str = "",
         negative_prompt: str = "",
         enabled: bool = True,
@@ -49,6 +51,10 @@ class ModelPresetStore:
         if not clean_breed:
             raise ValueError("Model breed is required")
         self._validate_image(reference_image)
+        if back_image is not None:
+            self._validate_image(back_image)
+        if side_image is not None:
+            self._validate_image(side_image)
 
         model_dir = model_root / clean_species / clean_breed / clean_name
         manifest_path = model_dir / "manifest.json"
@@ -60,6 +66,19 @@ class ModelPresetStore:
         if reference_image.resolve() != target_reference.resolve():
             with Image.open(reference_image) as image:
                 image.convert("RGB").save(target_reference)
+        view_images = {"front": target_reference.name}
+        if back_image is not None:
+            target_back = model_dir / "back.png"
+            if back_image.resolve() != target_back.resolve():
+                with Image.open(back_image) as image:
+                    image.convert("RGB").save(target_back)
+            view_images["back"] = target_back.name
+        if side_image is not None:
+            target_side = model_dir / "side.png"
+            if side_image.resolve() != target_side.resolve():
+                with Image.open(side_image) as image:
+                    image.convert("RGB").save(target_side)
+            view_images["side"] = target_side.name
         thumbnail = model_dir / "thumbnail.png"
         _write_thumbnail(target_reference, thumbnail)
 
@@ -76,6 +95,7 @@ class ModelPresetStore:
             "enabled": enabled,
             "reference_image": "reference.png",
             "thumbnail_image": "thumbnail.png",
+            "view_images": view_images,
         }
         manifest_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return ModelPreset(
@@ -120,11 +140,11 @@ class ModelPresetStore:
         clean_name = _clean_model_name(model_name)
         for manifest in model_root.glob("*/*/*/manifest.json"):
             if manifest.parent.name == clean_name:
-                shutil.rmtree(manifest.parent)
+                _move_to_deleted(model_root, manifest.parent)
                 return True
             payload = json.loads(manifest.read_text(encoding="utf-8"))
             if payload.get("model_id") == clean_name:
-                shutil.rmtree(manifest.parent)
+                _move_to_deleted(model_root, manifest.parent)
                 return True
         return False
 
@@ -164,3 +184,14 @@ def _write_thumbnail(source: Path, target: Path) -> None:
         thumbnail.thumbnail((240, 240))
         target.parent.mkdir(parents=True, exist_ok=True)
         thumbnail.save(target)
+
+
+def _move_to_deleted(model_root: Path, source: Path) -> None:
+    deleted_root = model_root / "_deleted_assets"
+    deleted_root.mkdir(parents=True, exist_ok=True)
+    target = deleted_root / source.name
+    index = 2
+    while target.exists():
+        target = deleted_root / f"{source.name}-{index}"
+        index += 1
+    shutil.move(str(source), str(target))

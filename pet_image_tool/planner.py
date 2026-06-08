@@ -4,6 +4,7 @@ import uuid
 from pathlib import Path
 
 from .archive import ArchiveService
+from .asset_registry import AssetRegistry
 from .compliance import ComplianceValidator
 from .models import AssetIndex, ProductRecord, RenderJob, RenderSelection, RuleSet
 
@@ -37,7 +38,11 @@ class JobPlanner:
         )
         jobs: list[RenderJob] = []
         for index, rule_scene_name in enumerate(scene_names):
-            scene_name = self._resolve_scene_name(rule_scene_name, assets, strict=bool(selection.scene_names))
+            scene_name = self._resolve_scene_name(
+                rule_scene_name,
+                assets,
+                strict=bool(selection.scene_names) and not selection.allow_scene_aliases,
+            )
             scene_asset = assets.scenes_by_name[scene_name]
             chosen_model = selected_model or self._select_model(
                 product,
@@ -84,6 +89,7 @@ class JobPlanner:
                             "rule_constraints": category_rule.constraints,
                             "scene_background": str(scene_asset.background_image),
                             "model_reference": str(chosen_model.reference_image),
+                            "model_view_reference": str(chosen_model.view_images.get(view, chosen_model.reference_image)),
                             "model_prompt": chosen_model.prompt,
                             "model_style_constraints": chosen_model.style_constraints,
                             "model_positive_prompt": chosen_model.positive_prompt or chosen_model.prompt,
@@ -99,7 +105,7 @@ class JobPlanner:
                         output_path=self.archive.build_output_path(
                             output_root,
                             product.product_name,
-                            chosen_model.breed,
+                            chosen_model.label or chosen_model.model_id,
                             suffix=f"{scene_name}-{view}",
                         ),
                     )
@@ -115,10 +121,11 @@ class JobPlanner:
         selected_breed: str = "",
         allow_selected_fallback: bool = True,
     ):
+        normalized_selected_breed = AssetRegistry._normalize_breed(selected_breed) or selected_breed
         if selected_breed and allow_selected_fallback:
-            candidate_breeds = [selected_breed, *(preferred_breeds or rules.dog_priority)]
+            candidate_breeds = [normalized_selected_breed, *(preferred_breeds or rules.dog_priority)]
         elif selected_breed:
-            candidate_breeds = [selected_breed]
+            candidate_breeds = [normalized_selected_breed]
         else:
             candidate_breeds = preferred_breeds or rules.dog_priority
         for breed in candidate_breeds:
@@ -136,6 +143,8 @@ class JobPlanner:
         scene_aliases = {
             "秋日街头": ["户外街景"],
             "室内衣帽间": ["影棚纯色", "室内卧室"],
+            "卧室": ["卧室软垫区", "暖光卧室", "阳光落地窗房间"],
+            "卧室景": ["暖光卧室", "卧室软垫区", "阳光落地窗房间"],
             "阳台绿植": ["影棚纯色"],
             "沙滩度假": ["户外街景"],
         }

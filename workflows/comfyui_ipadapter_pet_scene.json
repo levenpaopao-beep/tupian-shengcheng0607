@@ -1,0 +1,289 @@
+{
+  "workflow_id": "comfyui-ipadapter-pet-scene",
+  "engine_mode": "comfyui_http",
+  "endpoint": "http://127.0.0.1:8188/prompt",
+  "upload_inputs": true,
+  "history_timeout_seconds": 1200,
+  "history_poll_interval_seconds": 2,
+  "description": "Local SD1.5 ComfyUI workflow using IPAdapter product/model/scene reference control.",
+  "supported_subcategories": [
+    "春夏T恤",
+    "马甲"
+  ],
+  "views": [
+    "front",
+    "back",
+    "side"
+  ],
+  "required_inputs": [
+    "product_front",
+    "product_back",
+    "product_side",
+    "model_front",
+    "model_back",
+    "model_side"
+  ],
+  "production_requirements": {
+    "enabled": true,
+    "required_comfyui_nodes": [
+      "IPAdapterModelLoader",
+      "IPAdapterAdvanced",
+      "CLIPVisionLoader"
+    ],
+    "required_local_files": [
+      {
+        "label": "IPAdapter Plus SD1.5",
+        "paths": [
+          "runtime/ComfyUI/models/ipadapter/ip-adapter-plus_sd15.safetensors"
+        ]
+      },
+      {
+        "label": "CLIP Vision ViT-H SD1.5",
+        "paths": [
+          "runtime/ComfyUI/models/clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+        ]
+      }
+    ]
+  },
+  "prompt_template": {
+    "3": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "v1-5-pruned-emaonly-fp16.safetensors"
+      }
+    },
+    "4": {
+      "class_type": "IPAdapterModelLoader",
+      "inputs": {
+        "ipadapter_file": "ip-adapter-plus_sd15.safetensors"
+      }
+    },
+    "5": {
+      "class_type": "CLIPVisionLoader",
+      "inputs": {
+        "clip_name": "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+      }
+    },
+    "6": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{prompt.positive}}\n\ncommercial ecommerce pet apparel photo, real {{job.model_breed}} {{job.model_species}} as the main subject, the pet model reference is the body and pose anchor, wearing {{job.product_name}}, {{job.view}} view, {{job.subcategory}}, mapped scene: {{job.scene_id}}, scene prompt: {{scene.prompt}}, model prompt: {{model.prompt}}, lighting: {{rule.light}}, background elements: {{rule.elements}}, style: {{rule.style}}, product focus: {{rule.focus}}, constraints: {{rule.constraints}}, view anchor: {{anchor.rules}}, transfer only the garment design from the product reference onto the pet, preserve product color, fabric texture, stripes, prints, leash ring position, silhouette and front/back/side orientation, natural fit on the pet body, visible pet head and body, realistic shadows, coherent scene background, high detail, sharp product texture",
+        "clip": [
+          "3",
+          1
+        ]
+      }
+    },
+    "7": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "text": "{{prompt.negative}}, wrong clothing, wrong front/back side, missing garment, duplicated garment, mannequin, dress form, human torso, hanger, clothing rack, flat lay product only, product photo only, no pet, pet missing, wrong breed, wrong scene, blurry, deformed, bad anatomy, extra limbs, distorted face, low quality",
+        "clip": [
+          "3",
+          1
+        ]
+      }
+    },
+    "10": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{input.product_view}}"
+      }
+    },
+    "11": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{model.view_reference}}"
+      }
+    },
+    "12": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "{{scene.background}}"
+      }
+    },
+    "13": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "11",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "center"
+      }
+    },
+    "14": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "10",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "center"
+      }
+    },
+    "15": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "12",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1024,
+        "height": 1024,
+        "crop": "center"
+      }
+    },
+    "20": {
+      "class_type": "IPAdapterAdvanced",
+      "inputs": {
+        "model": [
+          "3",
+          0
+        ],
+        "ipadapter": [
+          "4",
+          0
+        ],
+        "clip_vision": [
+          "5",
+          0
+        ],
+        "image": [
+          "14",
+          0
+        ],
+        "weight": 0.72,
+        "weight_type": "style transfer precise",
+        "combine_embeds": "concat",
+        "start_at": 0.08,
+        "end_at": 0.72,
+        "embeds_scaling": "V only"
+      }
+    },
+    "21": {
+      "class_type": "IPAdapterAdvanced",
+      "inputs": {
+        "model": [
+          "20",
+          0
+        ],
+        "ipadapter": [
+          "4",
+          0
+        ],
+        "clip_vision": [
+          "5",
+          0
+        ],
+        "image": [
+          "13",
+          0
+        ],
+        "weight": 1.05,
+        "weight_type": "composition precise",
+        "combine_embeds": "concat",
+        "start_at": 0.0,
+        "end_at": 0.9,
+        "embeds_scaling": "V only"
+      }
+    },
+    "22": {
+      "class_type": "IPAdapterAdvanced",
+      "inputs": {
+        "model": [
+          "21",
+          0
+        ],
+        "ipadapter": [
+          "4",
+          0
+        ],
+        "clip_vision": [
+          "5",
+          0
+        ],
+        "image": [
+          "15",
+          0
+        ],
+        "weight": 0.42,
+        "weight_type": "style transfer",
+        "combine_embeds": "concat",
+        "start_at": 0.38,
+        "end_at": 0.9,
+        "embeds_scaling": "V only"
+      }
+    },
+    "30": {
+      "class_type": "VAEEncode",
+      "inputs": {
+        "pixels": [
+          "14",
+          0
+        ],
+        "vae": [
+          "3",
+          2
+        ]
+      }
+    },
+    "31": {
+      "class_type": "KSampler",
+      "inputs": {
+        "seed": 20260607,
+        "steps": 30,
+        "cfg": 6.8,
+        "sampler_name": "dpmpp_2m",
+        "scheduler": "karras",
+        "denoise": 0.62,
+        "model": [
+          "22",
+          0
+        ],
+        "positive": [
+          "6",
+          0
+        ],
+        "negative": [
+          "7",
+          0
+        ],
+        "latent_image": [
+          "30",
+          0
+        ]
+      }
+    },
+    "32": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "31",
+          0
+        ],
+        "vae": [
+          "3",
+          2
+        ]
+      }
+    },
+    "33": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "filename_prefix": "pet_scene_ipadapter",
+        "images": [
+          "32",
+          0
+        ]
+      }
+    }
+  }
+}

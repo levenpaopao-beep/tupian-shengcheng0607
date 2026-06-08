@@ -17,8 +17,10 @@
 - 输出图与产品参考图本地相似度检测
 - 网页审核队列，支持通过 / 返修 / 重出状态写回
 - 重出队列执行，按审核清单中的 `regenerate` 项单独重跑
+- 历史审核清单重出时支持场景别名映射到当前场景库资产
 - OpenAI Image API 编辑工作流适配器
 - 首个 `ComfyUI HTTP` 工作流模板契约
+- 正式商用品质出图口径以用户指定的 `$imagegen` 为准，ComfyUI starter 仅用于本地链路冒烟
 - 串行执行与单次重试熔断
 - SQLite 运行日志
 - PySide6 桌面界面骨架
@@ -97,6 +99,8 @@ http://127.0.0.1:8765/
 - 点击开始生成，调用现有本地批量出图流程
 - 点击生成审核清单，扫描输出图并标记待人工审核或需重出
 - 在审核队列中逐图标记通过、返修或重出，状态写回 `review_manifest.json`
+- 用细节、版型、视角、模特、场景按钮切换人工质检维度
+- 点击导出 CSV，把当前审核清单导出为表格并打开
 - 点击执行重出队列，只重新提交被标记为重出的输出项
 
 ## 一键初始化
@@ -167,6 +171,50 @@ http://127.0.0.1:8765/
 桌面界面也提供 `新建场景`、`删除场景`、`新建模特`、`删除模特` 按钮。删除会同步移除对应本地预设目录、manifest 和图片副本。
 
 ## 检测 ComfyUI
+
+当前正式出图要求使用 `$imagegen`。以下 ComfyUI 能力只用于本地技术冒烟或备选验证，不作为最终商用品质模型。
+
+当前 `$imagegen` 三视角样张已保存到：
+
+```text
+/Users/levenwong/Documents/ai 出图/彩虹流苏小背心/imagegen/
+```
+
+正式批量出图前，可以先导出 `$imagegen` 任务包。任务包为 JSONL，一行一个任务，包含产品、模特、场景、`model_view`、`product_anchor_view`、完整 Prompt、产品锚定图 / 模特视角图 / 场景参考图和目标输出路径。注意：`model_view` 表示狗狗朝向；`product_front` 表示服装外侧主展示面，通常在狗狗背面可见；`product_back` 表示服装内侧或胸腹贴身面，通常在狗狗正面可见。二者不能简单同名对应。
+
+```bash
+PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --export-imagegen-jobs logs/imagegen_jobs.jsonl \
+  --product "彩虹流苏小背心" \
+  --input-root "sample_inputs/彩虹流苏小背心"
+```
+
+批量目录也可以直接导出：
+
+```bash
+PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --export-imagegen-jobs logs/imagegen_batch_jobs.jsonl \
+  --batch-root batch_inputs_demo
+```
+
+生成后的 `$imagegen` 图片可以导入审核清单和 CSV：
+
+```bash
+PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
+  --config config/app.yaml \
+  --import-imagegen-output "/Users/levenwong/Documents/ai 出图/彩虹流苏小背心/imagegen/20260607-imagegen-彩虹流苏小背心-秋日街头-front.png" \
+  --product "彩虹流苏小背心" \
+  --model-breed "比熊" \
+  --scene-id "秋日街头" \
+  --view front \
+  --input-root "sample_inputs/彩虹流苏小背心" \
+  --imagegen-prompt-summary '$imagegen product-mockup, 彩虹流苏小背心, 秋日街头, preserve rainbow stripes, heart patch, D-ring and tassel/fringe details as view-appropriate; lock front/back/side view anchors.' \
+  --imagegen-reference-image "sample_inputs/彩虹流苏小背心/product_back.png" \
+  --imagegen-reference-image "sample_inputs/彩虹流苏小背心/model_front.png" \
+  --imagegen-reference-image "/Users/levenwong/Documents/推荐场景/秋日街头.jpg"
+```
 
 如果你已经在本机启动了 ComfyUI，可以先检测：
 
@@ -280,7 +328,7 @@ PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
 准备阶段的判定规则：
 
 1. 先以实拍宠物模特图的面部和身体朝向判定 `front / side / back`
-2. 再把同视角的人形架产品图绑定到 `product_front / product_side / product_back`
+2. 再按服装自身实物面绑定产品图：`product_front` 为外侧主展示面，`product_back` 为内侧或胸腹贴身面，`product_side` 为侧面连接关系
 3. 如果某个视角重复、缺失或冲突，直接拦截，不进入出图
 
 当前代码保留了中文命名和旧字典序的兜底逻辑，目的是在视觉分类依赖不可用时仍能整理素材；正常生产应以 `view_report.json` 的视觉判定结果为准。
@@ -313,8 +361,9 @@ batch_root/
 ## 输出审核清单
 
 出图后可扫描运行日志中的输出路径，生成 `logs/review_manifest.json`。清单会检查输出文件是否存在、图片是否可读取、尺寸是否达到阈值，并可按当前视角产品参考图计算本地相似度，把结果分成 `pending_review` 和 `needs_regeneration`。
+清单同时记录生成引擎、`$imagegen` 提示词摘要、参考图路径和产品语义待检维度：颜色、图案、版型、材质、结构细节。当前这些维度默认标记为 `manual_review_required`，用于人工质检和后续接入视觉模型评分。网页审核卡片会显示生成引擎和语义待检项，方便区分 `$imagegen` 样张与旧 pipeline 记录。
 网页操作台会读取同一份清单，并支持把单张图写回为 `approved`、`revision` 或 `regenerate`。
-被标记为 `regenerate` 的条目可以单独重跑，系统会根据清单里的产品、模特、场景、视角和输入目录还原任务。
+被标记为 `regenerate` 的条目可以单独重跑，系统会根据清单里的产品、模特、场景、视角和输入目录还原任务。历史清单中的场景名如果已经被资产库规范化，重出时会尝试用内置别名映射到当前可用场景；普通手动选场景仍要求资产库中存在同名场景。
 如果本机已安装视觉分类依赖，可额外启用正面 / 背面 / 侧面视觉锚定检查。该检查会把生成图识别为 `model front/back/side`，与当前任务视角不一致时标记为需重出。
 
 ```bash
@@ -367,7 +416,8 @@ batch_root/
 ./.venv/bin/python -m pet_image_tool \
   --config config/app.yaml \
   --preview-review-regeneration \
-  --include-auto-failed-review-items
+  --include-auto-failed-review-items \
+  --max-review-regeneration-items 1
 ```
 
 确认范围后执行：
@@ -376,7 +426,9 @@ batch_root/
 ./.venv/bin/python -m pet_image_tool \
   --config config/app.yaml \
   --regenerate-review-items \
-  --include-auto-failed-review-items
+  --include-auto-failed-review-items \
+  --max-review-regeneration-items 1 \
+  --audit-view-anchors
 ```
 
 ## 桌面界面批跑
