@@ -1,6 +1,33 @@
 # 宠物服装 AI 出图单机工具
 
-这是一个本地规则驱动的宠物服装电商出图工具。程序把规则解析、产品匹配、素材校验、任务编排、本地工作流执行、命名归档和日志记录串成一条固定流水线。
+## PETCIRCLE 工作台整合配置
+
+正式服务使用以下环境变量接入统一账号；密钥只放服务器环境，不提交仓库：
+
+```text
+PET_IMAGE_TOOL_ACCOUNT_MODE=required
+PET_IMAGE_TOOL_WORKBENCH_ONLY=1
+PET_IMAGE_TOOL_OPERATOR_ACCOUNTS_PATH=/opt/petcircle/current/基础数据库/operator_accounts.json
+PETCIRCLE_AI_HANDOFF_SECRET=<与工作台相同的随机密钥>
+PETCIRCLE_WORKBENCH_URL=<正式工作台地址>
+```
+
+统一模式下只按账号的 `ai` 模块权限进入。历史用户按同名账号复用原用户编号；余额和收支表仅归档保留，不参与生成，费用只按参考单价预估。
+
+这是一个本地人工选配驱动的宠物服装电商出图工具。程序把人工选择的模特和场景、产品素材校验、真狗穿着锚定、Prompt 拼接、本地工作流执行、命名归档和日志记录串成一条固定流水线。
+
+## 2026-06-17 / 2026-06-18 更新标注
+
+- 正式版固定使用 `8765` 端口；开发版通过 `scripts/dev_app.command` 使用 `8766` 端口，避免影响正在工作的成品版。
+- 正式出图入口统一为网页内AI 生图 直连任务，旧清单批量入口已从网页操作流移除。
+- 出图比例支持 `1:1`、`3:4`、`4:3`、`9:16`、`16:9` 预设，并自动同步AI绘图接口尺寸参数。
+- 产品目录和输出目录支持 macOS 原生文件夹选择弹窗，不再只能手动输入路径。
+- 模特/场景管理按钮会自动关闭顶层选择浮窗，再进入管理页面。
+- 模特预设已补充品种级毛发、五官和身形约束提示词，用于稳定猫狗模特身份和体型。
+- 商品归类已补强：商品名或 `subcategory` 中包含“圆领衫”时统一归一化为规则表里的 `圆领衫`；`咖条爱心圆领衫-粉` 不再作为完整 subcategory 直接匹配规则。
+- Web UI 旧错误提示已补充：如果页面仍报旧规则错误，可双击项目根目录的 `重启 Web UI.command` 重启服务后继续。
+- 产品前后锚定已改为真狗穿着图优先：先看 `model_front/back/side` 判断狗狗朝向和装饰位置，再用同视角架子图 / 平铺图补细节；真狗当前视角没有的大蝴蝶结、D 环、牵引孔等背面装饰不得挪到狗狗胸前。
+- 模特和场景选择已改为完全人工选配：选哪个模特、哪个场景，就按该组合生成；旧的品类适配、品种禁用和场景推荐规则只作为人工参考，不再自动拦截。
 
 ## 当前版本包含
 
@@ -9,18 +36,16 @@
 - 模特库 / 场景库 / 6 张输入图索引
 - 模特风格解析库 / 场景风格解析库 JSON 注入
 - 本地资产解析库 JSON 生成 / 补齐
-- 合规拦截规则
+- 素材存在性、视角冲突、产品一致性和库外资产拦截
 - 正面 / 背面 / 侧面三视角任务编排与锚定规则注入
-- 手动选择模特和场景，支持场景库内任意场景强制生成
+- 手动多选模特和场景，支持多个模特匹配多个场景并线生成
 - 单产品 / 批量预检报告
 - 输出图 QA 扫描与人工审核清单
 - 输出图与产品参考图本地相似度检测
 - 网页审核队列，支持通过 / 返修 / 重出状态写回
 - 重出队列执行，按审核清单中的 `regenerate` 项单独重跑
 - 历史审核清单重出时支持场景别名映射到当前场景库资产
-- OpenAI Image API 编辑工作流适配器
-- 首个 `ComfyUI HTTP` 工作流模板契约
-- 正式商用品质出图口径以用户指定的 `$imagegen` 为准，ComfyUI starter 仅用于本地链路冒烟
+- AI 生图 网页直接出图主入口
 - 串行执行与单次重试熔断
 - SQLite 运行日志
 - PySide6 桌面界面骨架
@@ -68,6 +93,36 @@
 PYTHONPATH=. ./.venv/bin/python -m pytest tests/test_pipeline.py tests/test_web_app.py -q
 ```
 
+## 日常开发模式
+
+日常改界面、改交互、改功能时，默认运行源码开发版，不重新生成 Mac App。
+
+双击运行：
+
+```text
+scripts/dev_app.command
+```
+
+开发版固定使用测试端口：
+
+```text
+http://127.0.0.1:8766/
+```
+
+或在终端运行：
+
+```bash
+PET_IMAGE_TOOL_APP_PORT=8766 PYTHONPATH=. ./.venv/bin/python -m pet_image_tool --ui
+```
+
+只有在要交付给别人双击使用、留正式版本、或做最终验收时，才重新打包 `.app`。正式版固定使用端口：
+
+```text
+http://127.0.0.1:8765/
+```
+
+`build/`、`dist/`、`*.app/`、虚拟环境、日志、输出图片、素材图片和整理出来的图片目录都属于本地产物，不作为代码上传到 git。
+
 ## 启动桌面界面
 
 在安装好 `PySide6` 后运行：
@@ -81,27 +136,37 @@ PYTHONPATH=. ./.venv/bin/python -m pytest tests/test_pipeline.py tests/test_web_
 网页版界面使用本地 HTTP 服务，不联网、不上传素材，继续读取 `config/app.yaml` 里的模特库、场景库、工作流和输出目录。
 
 ```bash
-./.venv/bin/python -m pet_image_tool --web --web-port 8765
+./.venv/bin/python -m pet_image_tool --web --web-port 8766
 ```
 
 打开：
 
 ```text
-http://127.0.0.1:8765/
+http://127.0.0.1:8766/
 ```
 
 网页里可以：
 
 - 填入产品根目录并扫描产品文件夹
 - 查看 `product_front / product_back / product_side / model_front / model_back / model_side` 是否齐全
-- 从本地模特库单选模特
-- 从本地场景库多选场景，所有场景都可手动选择并强制生成
-- 点击开始生成，调用现有本地批量出图流程
+- 从弹出选择页多选模特
+- 从弹出选择页多选场景，所有场景都可手动选择并强制生成
+- 点击AI 生图，按多个模特 × 多个场景 × 三视角生成
 - 点击生成审核清单，扫描输出图并标记待人工审核或需重出
 - 在审核队列中逐图标记通过、返修或重出，状态写回 `review_manifest.json`
 - 用细节、版型、视角、模特、场景按钮切换人工质检维度
 - 点击导出 CSV，把当前审核清单导出为表格并打开
 - 点击执行重出队列，只重新提交被标记为重出的输出项
+
+## 公网部署
+
+网络带计费模式推荐使用阿里云 ECS + 阿里云域名/DNS + HTTPS + PostgreSQL/RDS。部署模板和操作清单见：
+
+```text
+deploy/alicloud/README.md
+```
+
+上传仓库前只提交必要代码和部署模板；不要提交图片产物、打包产物、虚拟环境、`.env`、本地数据库、`outputs/`、`logs/`、`build/`、`dist/` 等运行产物。
 
 ## 一键初始化
 
@@ -170,63 +235,13 @@ http://127.0.0.1:8765/
 
 桌面界面也提供 `新建场景`、`删除场景`、`新建模特`、`删除模特` 按钮。删除会同步移除对应本地预设目录、manifest 和图片副本。
 
-## 检测 ComfyUI
+## AI 生图 直连出图
 
-当前正式出图要求使用 `$imagegen`。以下 ComfyUI 能力只用于本地技术冒烟或备选验证，不作为最终商用品质模型。
+当前版本已移除 ComfyUI 出图入口，网页正式出图主流程为AI 生图 直连任务。任务仍会在本地记录产品、模特、场景、`model_view`、`product_anchor_view`、完整 Prompt、产品锚定图 / 模特视角图 / 场景参考图和目标输出路径，方便刷新落图、补图和导入审核。
 
-当前 `$imagegen` 三视角样张已保存到：
+注意：`model_view` 表示狗狗朝向；狗狗正面就是有脸的部分，使用 `product_front`；狗狗背面就是看不到脸、只看到后脑勺和背部的部分，使用 `product_back`，D 环、牵引孔、大蝴蝶结和背部装饰必须归到背面。任务会先引用真狗穿着图，再引用同视角产品架子/平铺图补充细节。
 
-```text
-/Users/levenwong/Documents/ai 出图/彩虹流苏小背心/imagegen/
-```
-
-正式批量出图前，可以先导出 `$imagegen` 任务包。任务包为 JSONL，一行一个任务，包含产品、模特、场景、`model_view`、`product_anchor_view`、完整 Prompt、产品锚定图 / 模特视角图 / 场景参考图和目标输出路径。注意：`model_view` 表示狗狗朝向；`product_front` 表示服装外侧主展示面，通常在狗狗背面可见；`product_back` 表示服装内侧或胸腹贴身面，通常在狗狗正面可见。二者不能简单同名对应。
-
-```bash
-PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
-  --config config/app.yaml \
-  --export-imagegen-jobs logs/imagegen_jobs.jsonl \
-  --product "彩虹流苏小背心" \
-  --input-root "sample_inputs/彩虹流苏小背心"
-```
-
-批量目录也可以直接导出：
-
-```bash
-PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
-  --config config/app.yaml \
-  --export-imagegen-jobs logs/imagegen_batch_jobs.jsonl \
-  --batch-root batch_inputs_demo
-```
-
-生成后的 `$imagegen` 图片可以导入审核清单和 CSV：
-
-```bash
-PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
-  --config config/app.yaml \
-  --import-imagegen-output "/Users/levenwong/Documents/ai 出图/彩虹流苏小背心/imagegen/20260607-imagegen-彩虹流苏小背心-秋日街头-front.png" \
-  --product "彩虹流苏小背心" \
-  --model-breed "比熊" \
-  --scene-id "秋日街头" \
-  --view front \
-  --input-root "sample_inputs/彩虹流苏小背心" \
-  --imagegen-prompt-summary '$imagegen product-mockup, 彩虹流苏小背心, 秋日街头, preserve rainbow stripes, heart patch, D-ring and tassel/fringe details as view-appropriate; lock front/back/side view anchors.' \
-  --imagegen-reference-image "sample_inputs/彩虹流苏小背心/product_back.png" \
-  --imagegen-reference-image "sample_inputs/彩虹流苏小背心/model_front.png" \
-  --imagegen-reference-image "/Users/levenwong/Documents/推荐场景/秋日街头.jpg"
-```
-
-如果你已经在本机启动了 ComfyUI，可以先检测：
-
-```bash
-./.venv/bin/python -m pet_image_tool --check-comfyui "http://127.0.0.1:8188"
-```
-
-检查 ComfyUI 是否已经装入 checkpoint：
-
-```bash
-./.venv/bin/python -m pet_image_tool --list-comfyui-models "http://127.0.0.1:8188"
-```
+生成后的图片在网页任务列表栏点击“导入到审核”，系统会同步写入审核清单和 CSV 所需字段。
 
 也可以直接做生产就绪检查。它会同时核对配置、产品输入图、工作流、模特库、场景库、任务数量和当前引擎预检：
 
@@ -238,36 +253,9 @@ PYTHONPATH=. ./.venv/bin/python -m pet_image_tool \
   --input-root "sample_inputs/彩虹流苏小背心"
 ```
 
-当前验证过的 checkpoint 放置位置：
-
-```text
-runtime/ComfyUI/models/checkpoints/v1-5-pruned-emaonly-fp16.safetensors
-```
-
-下载源可使用 Hugging Face 原站或镜像：
-
-```bash
-curl -L --continue-at - \
-  --output runtime/ComfyUI/models/checkpoints/v1-5-pruned-emaonly-fp16.safetensors \
-  "https://hf-mirror.com/Comfy-Org/stable-diffusion-v1-5-archive/resolve/main/v1-5-pruned-emaonly-fp16.safetensors"
-```
-
-## 切到 Starter 工作流
-
-把当前配置切到自带的 starter 模板：
-
-```bash
-./.venv/bin/python -m pet_image_tool --use-starter-workflow
-```
-
-桌面界面里也可以直接点：
-
-- `检测 ComfyUI`
-- `切到 Starter 工作流`
-
 ## 切到 OpenAI Image 工作流
 
-如果要使用 OpenAI Image API 编辑接口，而不是 ComfyUI，可以切到内置模板：
+如果要使用 OpenAI Image API 编辑接口，可以切到内置模板：
 
 ```bash
 ./.venv/bin/python -m pet_image_tool \
@@ -361,7 +349,7 @@ batch_root/
 ## 输出审核清单
 
 出图后可扫描运行日志中的输出路径，生成 `logs/review_manifest.json`。清单会检查输出文件是否存在、图片是否可读取、尺寸是否达到阈值，并可按当前视角产品参考图计算本地相似度，把结果分成 `pending_review` 和 `needs_regeneration`。
-清单同时记录生成引擎、`$imagegen` 提示词摘要、参考图路径和产品语义待检维度：颜色、图案、版型、材质、结构细节。当前这些维度默认标记为 `manual_review_required`，用于人工质检和后续接入视觉模型评分。网页审核卡片会显示生成引擎和语义待检项，方便区分 `$imagegen` 样张与旧 pipeline 记录。
+清单同时记录生成引擎、出图任务提示词摘要、参考图路径和产品语义待检维度：颜色、图案、版型、材质、结构细节。当前这些维度默认标记为 `manual_review_required`，用于人工质检和后续接入视觉模型评分。网页审核卡片会显示生成引擎和语义待检项，方便区分AI直连任务与历史记录。
 网页操作台会读取同一份清单，并支持把单张图写回为 `approved`、`revision` 或 `regenerate`。
 被标记为 `regenerate` 的条目可以单独重跑，系统会根据清单里的产品、模特、场景、视角和输入目录还原任务。历史清单中的场景名如果已经被资产库规范化，重出时会尝试用内置别名映射到当前可用场景；普通手动选场景仍要求资产库中存在同名场景。
 如果本机已安装视觉分类依赖，可额外启用正面 / 背面 / 侧面视觉锚定检查。该检查会把生成图识别为 `model front/back/side`，与当前任务视角不一致时标记为需重出。
@@ -442,36 +430,6 @@ batch_root/
 5. 点击 `批量执行`
 6. 状态框会逐条显示每个产品是否成功、成功了多少个场景任务
 
-## 切换到真实 ComfyUI
-
-1. 启动你的 ComfyUI 服务
-2. 可以直接从这个自带 starter 开始：
-   - [workflows/comfyui_starter_pet_scene.json](/Users/levenwong/Documents/产品图片生成/workflows/comfyui_starter_pet_scene.json)
-3. 把 `config/app.yaml` 里的 `workflow_template_path` 改成这个 starter 文件，或者把 starter 内容复制到你自己的工作流模板里
-4. 如果要直接切换，把当前模板里的 `engine_mode` 设为 `comfyui_http`
-5. 把 `prompt_template` 换成你实际工作流的节点输入结构
-6. 保留这些占位符供程序注入：
-   - `{{input.product_front}}`
-   - `{{input.product_back}}`
-   - `{{input.product_side}}`
-   - `{{input.product_view}}`
-   - `{{input.model_front}}`
-   - `{{input.model_back}}`
-   - `{{input.model_side}}`
-   - `{{input.model_view}}`
-   - `{{model.reference}}`
-   - `{{model.prompt}}`
-   - `{{model.constraints}}`
-   - `{{scene.background}}`
-   - `{{scene.prompt}}`
-   - `{{scene.constraints}}`
-   - `{{job.scene_id}}`
-   - `{{job.product_name}}`
-   - `{{job.view}}`
-   - `{{prompt.positive}}`
-   - `{{prompt.negative}}`
-   - `{{anchor.rules}}`
-
 ## 切换到 OpenAI Image API
 
 另一种引擎模式是：
@@ -486,12 +444,4 @@ batch_root/
 
 可参考 [workflows/openai_image_edit_pet_scene.json](/Users/levenwong/Documents/产品图片生成/workflows/openai_image_edit_pet_scene.json)。
 
-### Starter 模板说明
-
-这个 starter 是我为你现有项目自造的第一个 ComfyUI API 工作流骨架，特点是：
-
-- 使用常见节点类型：`CheckpointLoaderSimple`、`CLIPTextEncode`、`LoadImage`、`EmptyLatentImage`、`KSampler`、`VAEDecode`、`SaveImage`
-- 先把产品图、模特参考图、场景图三类输入位都固定下来
-- 默认图质量不会直接等于最终商用品质，但它已经把“程序如何给 ComfyUI 喂数据”这件事定死了
-- 如果你后面安装了 `IPAdapter`、参考图控制、局部重绘之类节点，可以在这个 starter 基础上替换或扩展
 ```

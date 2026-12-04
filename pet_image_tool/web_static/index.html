@@ -3,115 +3,256 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>宠物服装 AI 出图工具</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <title>PETCIRCLE智能生图系统</title>
+    <script>
+      const handoffParams = new URLSearchParams(window.location.search);
+      if (handoffParams.has("workbench_token") || handoffParams.has("handoff")) {
+        document.documentElement.classList.add("workbench-handoff-pending");
+      }
+    </script>
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/petcircle-app-icon-32.png" />
+    <link rel="apple-touch-icon" href="/static/petcircle-app-icon.png" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261026-picker-height-fix" />
+    <link rel="stylesheet" href="/static/review-layout.css?v=20261128-review-first" />
   </head>
   <body>
-    <main class="app-shell">
-      <header class="topbar">
-        <div>
-          <h1>宠物服装 AI 出图工具</h1>
-          <p id="configSummary">正在读取本地素材库...</p>
-          <p id="workflowSummary" class="workflow-summary">正在检查本地工作流...</p>
+    <main class="app-shell logged-out auth-checking">
+      <section id="authGate" class="login-gate" aria-labelledby="loginGateTitle">
+        <div class="login-backdrop login-backdrop-left" aria-hidden="true">
+          <span></span>
+          <span></span>
+          <span></span>
         </div>
-        <div class="root-picker">
-          <input id="productRoot" type="text" value="/Users/levenwong/Downloads/产品白底图" placeholder="/Users/levenwong/Downloads/产品白底图" />
-          <button id="scanButton">扫描产品根目录</button>
+        <div class="login-backdrop login-backdrop-right" aria-hidden="true">
+          <span></span>
+          <span></span>
+          <span></span>
         </div>
-      </header>
-
-      <nav class="tabs">
-        <button class="tab active" data-tab="productionPage">生产出图</button>
-        <button class="tab" data-tab="modelPage">模特库</button>
-        <button class="tab" data-tab="scenePage">场景库</button>
-        <button class="tab" data-tab="reviewPage">输出审核</button>
-        <button class="tab" data-tab="deliveryPage">交付中心</button>
-      </nav>
-
-      <section id="productionPage" class="page active">
-        <section class="workspace">
-          <section class="panel product-panel">
-            <div class="imagegen-hero">
-              <div>
-                <h2>$imagegen 正式出图</h2>
-                <p>选择产品、模特、场景和输出目录后，导出任务包；按任务包生成图片后导入审核和交付。连续失败通常是 $imagegen 服务压力或冷却限制，保留已成功图片，冷却后只补缺失项。</p>
-              </div>
-              <div class="imagegen-controls">
-                <input id="imagegenOutputRoot" type="text" value="/Users/levenwong/Documents/ai 出图" placeholder="/Users/levenwong/Documents/ai 出图" />
-                <button id="exportBatchImagegenButton" class="primary">导出 $imagegen 任务包</button>
-                <button id="imagegenBatchStatusButton" class="ghost">检查任务包状态</button>
-                <button id="importImagegenBatchButton" class="ghost">导入已生成图片</button>
-              </div>
-            </div>
-            <div class="panel-header">
-              <div>
-                <h2>产品图片识别</h2>
-                <span id="productCount">未扫描</span>
-              </div>
-              <div class="panel-actions">
-                <button id="batchPreflightButton" class="ghost">ComfyUI 备用预检</button>
-                <button id="rescanButton" class="ghost">重新扫描</button>
-              </div>
-            </div>
-            <div class="workflow-hint">
-              正式出图不使用 ComfyUI。底部 ComfyUI 备用生成只用于本地备用链路，需要 127.0.0.1:8188 正在运行。
-            </div>
-            <div id="batchSummary" class="inline-status">批量状态待检查</div>
-            <div id="products" class="product-list empty">请选择产品根目录</div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>选择宠物模特</h2>
-                <span>单选，本地模特库</span>
-              </div>
-            </div>
-            <div id="models" class="asset-grid"></div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>选择出图场景</h2>
-                <span>全部可选，手动选择即强制生成</span>
-              </div>
-              <button id="selectAllScenes" class="ghost">全选</button>
-            </div>
-            <div id="scenes" class="scene-list"></div>
-          </section>
+        <section id="loginPage" class="auth-panel login-card">
+          <img class="login-brand-mark" src="/static/petcircle-dog-purple.png" alt="" />
+          <div class="login-title-group">
+            <h1 id="loginGateTitle">PETCIRCLE智能生图系统</h1>
+            <p>AI 驱动的宠物图像生成解决方案</p>
+          </div>
+          <form id="loginForm" class="auth-form login-form" hidden>
+            <label>
+              <span>用户名</span>
+              <input name="username" type="text" autocomplete="username" placeholder="请输入用户名" required />
+            </label>
+            <label>
+              <span>密码</span>
+              <input name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required />
+            </label>
+            <button class="primary" type="submit">登录</button>
+          </form>
+          <div id="loginGateStatus" class="login-status" role="status">请从 PETCIRCLE 工作台进入 AI 出图，无需再次登录。</div>
+          <p class="login-permission-note">AI 权限由 PETCIRCLE 工作台统一管理</p>
         </section>
       </section>
 
-      <section id="modelPage" class="page">
-        <section class="manager-layout">
-          <section class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>新增宠物模特</h2>
-                <span>上传正面、背面、侧面三视图</span>
-              </div>
-            </div>
-            <form id="modelForm" class="preset-form">
-              <input name="modelName" placeholder="模特名称，例如：奶油贵宾固定模特" required />
-              <input name="breed" placeholder="品种，例如：贵宾、吉娃娃、比熊" required />
-              <select name="species">
-                <option value="dog">狗狗</option>
-                <option value="cat">猫咪</option>
-              </select>
-              <textarea name="note" placeholder="模特特征备注，例如：奶油色卷毛，正面五官清晰"></textarea>
-              <label>正面图<input name="front" type="file" accept="image/*" required /></label>
-              <label>背面图<input name="back" type="file" accept="image/*" required /></label>
-              <label>侧面图<input name="side" type="file" accept="image/*" required /></label>
-              <button class="primary" type="submit">新增模特预设</button>
-            </form>
+      <div id="workspaceShell" class="workspace-shell" hidden>
+      <header class="topbar">
+        <div class="brand-lockup">
+          <div class="brand-mark">
+            <img src="/static/petcircle-dog-purple.png" alt="" />
+          </div>
+          <div>
+            <h1>PETCIRCLE智能生图系统</h1>
+            <p id="workflowSummary" class="workflow-summary">AI 生图可直接在网页生成图片。</p>
+          </div>
+        </div>
+        <div class="system-status">
+          <a id="returnWorkbenchLink" class="key-config-button" href="#" hidden>返回 PETCIRCLE 工作台</a>
+          <span id="configSummary">正在读取本地素材库...</span>
+          <button id="openArkKeyConfig" class="key-config-button" type="button">配置密钥</button>
+        </div>
+        <nav class="tabs" aria-label="主导航">
+          <button class="tab admin-only" data-tab="modelPage">模特库</button>
+          <button class="tab" data-tab="scenePage">场景库</button>
+          <button id="openInfoDialog" class="tab" type="button">消耗管理</button>
+        </nav>
+        <section id="accountPanel" class="account-panel" aria-label="账号与权限">
+          <div class="account-panel-head">
+            <span class="status-dot"></span>
+            <strong>账号与权限</strong>
+          </div>
+          <section class="auth-panel signed-in">
+            <div id="authStatus" class="auth-status" role="status">当前账号权限跟跨境工作台保持一致。</div>
           </section>
+        </section>
+      </header>
+
+      <section id="productionPage" class="page active">
+        <section class="production-shell">
+          <aside class="product-sidebar">
+            <section class="product-upload-panel" aria-labelledby="productUploadTitle">
+              <div>
+                <span class="panel-kicker">第一步</span>
+                <h2 id="productUploadTitle">上传原图</h2>
+                <p>选择单个商品文件夹，或选择包含多个商品文件夹的总文件夹，上传到云端暂存区，7 天后自动清理。</p>
+              </div>
+              <input id="productFolderUploadInput" type="file" webkitdirectory directory multiple hidden />
+              <div class="product-upload-actions">
+                <button id="uploadProductFolderButton" class="primary upload-product-button mobile-bulk-only" type="button">上传原图文件夹</button>
+                <button id="deleteSelectedProductFoldersButton" class="ghost danger-link upload-delete-button mobile-bulk-only" type="button">批量删除文件夹</button>
+              </div>
+            </section>
+            <div class="sidebar-header">
+              <label class="select-current-page">
+                <input id="selectAllProducts" type="checkbox" />
+                <span>全选本页</span>
+              </label>
+            </div>
+            <div class="product-tabs">
+              <button class="active" type="button" data-product-filter="all">全部 <span id="productCount">0</span></button>
+              <button type="button" data-product-filter="complete">已完成 <span id="productDoneCount">0</span></button>
+              <button type="button" data-product-filter="missing">缺失 <span id="productMissingCount">0</span></button>
+            </div>
+            <div class="product-search-row">
+              <input id="productSearchInput" type="search" placeholder="搜索商品名称 / 编码" />
+              <button id="rescanButton" class="icon-button" title="重新扫描">↻</button>
+            </div>
+            <div id="productSelectionSummary" class="selection-summary">未选择产品</div>
+            <div id="products" class="product-list empty">请选择商品文件夹</div>
+          </aside>
+
+          <section class="main-workbench">
+            <section class="generation-command-bar" aria-label="出图设置">
+              <article class="generation-count-field" aria-label="选择结果">
+                <div>
+                  <span>商品</span>
+                  <strong id="selectedProductMetric">0 项</strong>
+                </div>
+                <div class="compact-hidden-metric">
+                  <span>模特</span>
+                  <strong id="selectedModelMetric">未选择</strong>
+                </div>
+                <div>
+                  <span>场景</span>
+                  <strong id="selectedScenesMetric">0 个场景</strong>
+                </div>
+                <div>
+                  <span>角度</span>
+                  <strong id="selectedViewsMetric">正面 / 侧面 / 背面</strong>
+                </div>
+                <div>
+                  <span id="selectedEngineMetric">AI 生图</span>
+                  <strong id="estimatedImagesMetric">0 张</strong>
+                </div>
+                <em id="imagegenProgressEta">等待生成任务</em>
+              </article>
+              <article class="selection-line generation-field">
+                <div>
+                  <span>宠物模特</span>
+                  <strong id="selectedModelSummary">未选择模特</strong>
+                </div>
+                <button id="openModelPicker" class="ghost" type="button">选择模特</button>
+              </article>
+              <article class="selection-line generation-field">
+                <div>
+                  <span>出图场景</span>
+                  <strong id="selectedSceneSummary">未选择场景</strong>
+                </div>
+                <button id="openScenePicker" class="ghost" type="button">选择场景</button>
+              </article>
+              <label class="generation-select-field"><span>模型服务商</span><select id="imageProviderSelect" aria-label="模型服务商"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select></label>
+              <label id="arkModelField" class="generation-select-field"><span>生图模型</span><select id="arkModelInput" aria-label="生图模型"><option value="account">原模型</option><option value="doubao-seedream-5-5-261028">Seedream 5.5</option></select></label>
+              <label class="generation-select-field">
+                <span>比例</span>
+                <select id="arkAspectRatio" aria-label="出图比例">
+                  <option value="1:1" selected>1:1 方图</option>
+                  <option value="3:4">3:4 竖图</option>
+                  <option value="4:3">4:3 横图</option>
+                  <option value="9:16">9:16 竖图</option>
+                  <option value="16:9">16:9 横图</option>
+                </select>
+              </label>
+              <fieldset class="output-view-options generation-view-field" aria-label="出图角度">
+                <legend>角度</legend>
+                <label><input id="outputViewFront" name="outputViews" type="checkbox" value="front" checked />正面</label>
+                <label><input id="outputViewSide" name="outputViews" type="checkbox" value="side" checked />侧面</label>
+                <label><input id="outputViewBack" name="outputViews" type="checkbox" value="back" checked />背面</label>
+              </fieldset>
+              <button id="exportBatchImagegenButton" class="primary action-primary">开始出图</button>
+            </section>
+
+            <section class="task-board">
+              <div class="task-board-head">
+                <div class="section-title-row">
+                  <strong>今日任务</strong>
+                  
+                </div>
+                <div class="task-board-actions">
+                  <label class="task-search-field">
+                    <span>查任务</span>
+                    <input id="taskSearchInput" type="search" inputmode="numeric" placeholder="输入短编号，如 1192" autocomplete="off" />
+                  </label>
+                  <button id="openTaskHistoryButton" class="ghost">历史任务</button>
+                  <button id="imagegenBatchStatusButton" class="ghost">刷新今日任务</button>
+                  <button id="importImagegenBatchButton" class="ghost mobile-bulk-only">全部加入审核</button>
+                </div>
+              </div>
+              <section id="summary" class="summary task-summary-hidden" aria-live="polite"></section>
+              <div id="taskHistory" class="task-history empty">暂无任务</div>
+            </section>
+
+            <section id="reviewQueue" class="review-queue production-review visible">
+              <div class="review-toolbar">
+                <div>
+                  <strong>出图审核</strong>
+                  <span id="reviewSummary">未生成审核清单</span>
+                </div>
+                <div class="review-actions">
+                  <button id="selectCurrentReviewPageButton" class="ghost" type="button">本页全选</button>
+                  <button id="clearRegenerateSelectionButton" class="ghost" type="button">清空选择</button>
+                  <button id="downloadApprovedReviewButton" class="primary review-download-button mobile-bulk-only" type="button" disabled>下载选中图片</button>
+                  <button id="deleteSelectedReviewButton" class="ghost danger-link mobile-bulk-only" type="button" disabled>删除选中图片</button>
+                  <button id="regenerateButton" class="primary mobile-bulk-only">生成选中重出任务</button>
+                  <button id="deleteAllReviewButton" class="ghost danger-link mobile-bulk-only">清空审核列表</button>
+                </div>
+              </div>
+              <div class="review-scope-filters">
+                <label class="admin-only">
+                  <span>操作员</span>
+                  <select id="reviewOperatorFilter">
+                    <option value="">全部操作员</option>
+                  </select>
+                </label>
+                <label>
+                  <span>开始日期</span>
+                  <input id="reviewStartDate" type="date" />
+                </label>
+                <label>
+                  <span>结束日期</span>
+                  <input id="reviewEndDate" type="date" />
+                </label>
+                <button id="applyReviewScopeFilters" class="primary" type="button">确定筛选</button>
+                <button id="clearReviewScopeFilters" class="ghost" type="button">清除筛选</button>
+              </div>
+              <div class="review-filter-row">
+                <button class="active" type="button" data-review-filter="all">全部 <span id="reviewAllCount">0</span></button>
+                <button type="button" data-review-filter="pending_review">待审核 <span id="reviewPendingCount">0</span></button>
+                <button type="button" data-review-filter="approved">已通过 <span id="reviewApprovedCount">0</span></button>
+                <button type="button" data-review-filter="retry">需重试 <span id="reviewRetryCount">0</span></button>
+              </div>
+              <div id="reviewItems" class="review-items"></div>
+              <div id="reviewPagination" class="review-pagination" aria-label="审核分页"></div>
+            </section>
+
+          </section>
+        </section>
+
+      </section>
+
+      <section id="modelPage" class="page">
+        <section class="manager-layout manager-layout-single">
           <section class="panel">
             <div class="panel-header">
               <div>
                 <h2>已有模特预设</h2>
-                <span>删除后移入 _deleted_assets</span>
+                <span>查看系统已配置的模特</span>
               </div>
+              <button class="manager-entry admin-only" type="button" data-open-tab="productionPage">返回生产页</button>
             </div>
             <div id="modelPresets" class="manager-grid"></div>
           </section>
@@ -119,102 +260,62 @@
       </section>
 
       <section id="scenePage" class="page">
-        <section class="manager-layout">
-          <section class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>新增出图场景</h2>
-                <span>上传一张场景图，自动生成 prompt</span>
+        <section class="scene-library-page-body">
+            <header class="scene-library-heading">
+              <h2>场景库</h2>
+              <div class="scene-library-heading-actions">
+                <button class="ghost" type="button" data-open-tab="productionPage">返回生产页</button>
+                <button id="openSceneCreate" class="primary" type="button">新增场景</button>
               </div>
+            </header>
+            <div class="scene-library-filters" role="search" aria-label="搜索场景">
+              <label>所属<select id="sceneOwnerFilter"><option value="all">全部所属</option></select></label>
+              <label class="scene-library-search">名称／编号<input id="sceneLibrarySearch" type="search" placeholder="输入场景名称或编号" autocomplete="off" /></label>
+              <button id="searchSceneLibrary" class="primary" type="button">搜索</button>
+              <button id="clearSceneLibraryFilters" class="ghost" type="button">重置</button>
+              <span id="sceneLibraryResultCount" role="status" aria-live="polite"></span>
             </div>
-            <form id="sceneForm" class="preset-form">
-              <input name="sceneName" placeholder="场景名称，例如：新中式客厅" required />
-              <input name="category" placeholder="类别，例如：室内、户外、节日" />
-              <input name="defaultModelBreed" placeholder="默认模特品种，可留空" />
-              <textarea name="note" placeholder="场景备注，例如：浅木地板、米白墙面、柔和窗光"></textarea>
-              <label>场景图<input name="sceneImage" type="file" accept="image/*" required /></label>
-              <button class="primary" type="submit">新增场景预设</button>
-            </form>
-          </section>
-          <section class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>已有场景预设</h2>
-                <span>删除后移入 _deleted_assets</span>
-              </div>
-            </div>
-            <div id="scenePresets" class="manager-grid"></div>
-          </section>
+            <p id="sceneLibraryNotice" class="scene-library-notice" role="status" aria-live="polite" hidden></p>
+            <div id="scenePresets" class="scene-groups"></div>
         </section>
       </section>
 
-      <section id="reviewPage" class="page">
-        <section id="reviewQueue" class="review-queue">
-          <div class="review-toolbar">
-            <div>
-              <strong>输出审核</strong>
-              <span id="reviewSummary">未生成审核清单</span>
-            </div>
-            <div class="review-actions">
-              <span id="reviewManifest"></span>
-              <label class="review-toggle">
-                <input id="auditViewAnchors" type="checkbox" />
-                <span>视角锚定</span>
-              </label>
-              <label class="review-toggle">
-                <input id="includeAutoFailed" type="checkbox" />
-                <span>自动失败</span>
-              </label>
-              <button id="auditButton" class="ghost">生成清单</button>
-              <button id="exportCsvButton" class="ghost">导出CSV</button>
-              <button id="regenerateButton" class="ghost">重出队列</button>
-              <button id="deleteAllReviewButton" class="ghost danger-link">全部删除</button>
-            </div>
-          </div>
-          <div id="reviewItems" class="review-items"></div>
-        </section>
-      </section>
-
-      <section id="deliveryPage" class="page">
-        <section class="manager-layout">
-          <section class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>交付包导出</h2>
-                <span>从待审核的 $imagegen 输出生成正式交付文件夹</span>
-              </div>
-            </div>
-            <form id="deliveryForm" class="preset-form">
-              <input id="deliveryProduct" name="productName" placeholder="产品名称，例如：彩虹流苏小背心" required />
-              <input id="deliveryModelBreed" name="modelBreed" placeholder="模特品种，例如：腊肠" required />
-              <input id="deliveryOutputRoot" name="outputRoot" placeholder="/Users/levenwong/Documents/ai 出图/彩虹流苏小背心/正式交付-腊肠6图" required />
-              <button class="primary" type="submit">导出并验证交付包</button>
-            </form>
-          </section>
-          <section class="panel">
-            <div class="panel-header">
-              <div>
-                <h2>交付验证</h2>
-                <span>检查 manifest、6 图、QA 图和质检标准</span>
-              </div>
-              <button id="validateDeliveryButton" class="ghost">验证当前路径</button>
-            </div>
-            <div id="deliveryStatus" class="delivery-status">尚未验证</div>
-          </section>
-        </section>
-      </section>
-
-      <footer class="runbar">
-        <button id="runButton" class="primary">ComfyUI 备用生成</button>
-        <div class="progress-block">
-          <div class="progress-track"><div id="progressFill"></div></div>
-          <div id="statusText">待开始</div>
-        </div>
-        <button id="stopButton" class="danger">停止任务</button>
-      </footer>
-
-      <section id="summary" class="summary"></section>
+      </div>
     </main>
+
+    <dialog id="sceneCreateDialog" class="scene-modal scene-create-modal" aria-labelledby="sceneCreateTitle">
+      <form id="sceneForm" class="scene-modal-shell">
+        <header class="scene-modal-header"><h2 id="sceneCreateTitle">新增场景</h2><button id="closeSceneCreate" type="button" class="ghost">关闭</button></header>
+        <section id="sceneCreatePanel" class="scene-modal-body preset-form">
+          <label>场景名称<input name="sceneName" placeholder="例如：新中式客厅" required /></label>
+          <label>类别<input name="category" placeholder="例如：室内、户外、节日" /></label>
+          <label>默认模特<input name="defaultModelBreed" placeholder="可留空" /></label>
+          <div id="sceneAdminAccessFields" class="admin-only scene-admin-access-fields">
+            <label>所属<select id="sceneAccessScope" name="accessScope" required><option value="">请选择</option><option value="shared">共用场景</option><option value="exclusive">店长专属</option></select></label>
+            <label id="sceneOwnerField" hidden>指定店长<select id="sceneOwnerUserId" name="ownerUserId"><option value="">请选择店长</option></select></label>
+          </div>
+          <p id="sceneUploadAccessHint" class="scene-upload-access-hint">仅当前账号可使用</p>
+          <label>备注<textarea name="note" placeholder="可留空"></textarea></label>
+          <label>场景图片<input name="sceneImage" type="file" accept="image/png,image/jpeg,image/webp" required /></label>
+        </section>
+        <footer class="scene-modal-footer"><span id="sceneFormStatus" role="status" aria-live="polite"></span><button id="cancelSceneCreate" class="ghost" type="button">取消</button><button class="primary" type="submit">新增场景</button></footer>
+      </form>
+    </dialog>
+
+    <dialog id="sceneDetailDialog" class="scene-modal" aria-labelledby="sceneDetailTitle" aria-describedby="sceneDetailLabel">
+      <form id="sceneDetailForm" class="scene-modal-shell">
+        <header class="scene-modal-header"><div><h2 id="sceneDetailTitle">场景详情</h2><p id="sceneDetailLabel"></p></div><button id="closeSceneDetail" class="ghost" type="button">关闭</button></header>
+        <div class="scene-modal-body scene-detail-body">
+          <figure class="scene-detail-preview"><img id="sceneDetailImage" alt="" /><figcaption id="sceneDetailOwner"></figcaption></figure>
+          <section class="scene-detail-fields">
+            <label>正向提示词<textarea id="sceneDetailPositive" rows="5"></textarea></label>
+            <label>反向提示词<textarea id="sceneDetailNegative" rows="4"></textarea></label>
+            <label>备注<textarea id="sceneDetailNote" rows="3"></textarea></label>
+          </section>
+        </div>
+        <footer class="scene-modal-footer"><span id="sceneDetailStatus" role="status" aria-live="polite"></span><button id="cancelSceneDetail" class="ghost" type="button">取消</button><button id="saveSceneDetail" class="primary" type="submit">保存修改</button></footer>
+      </form>
+    </dialog>
 
     <div id="lightbox" class="lightbox hidden">
       <button id="closeLightbox">关闭</button>
@@ -222,6 +323,310 @@
       <strong id="lightboxTitle"></strong>
     </div>
 
-    <script src="/static/app.js"></script>
+    <div id="infoManagementDialog" class="task-dialog hidden consumption-page" role="dialog" aria-modal="true" aria-labelledby="infoManagementDialogTitle">
+      <div class="task-dialog-card info-dialog-card consumption-shell">
+        <aside class="consumption-nav">
+          <div class="consumption-brand">
+            <img src="/static/petcircle-app-icon.png" alt="" />
+            <span><strong>PETCIRCLE</strong><small>智能生图系统</small></span>
+          </div>
+          <nav id="infoDialogTabs" aria-label="消耗管理">
+            <button class="active" type="button" data-info-tab="daily">消耗管理</button>
+            <button type="button" data-info-tab="tasks">任务流水</button>
+            <button class="admin-only" type="button" data-info-tab="accounts">账号管理</button>
+            <button class="admin-only" type="button" data-info-tab="newAccount" hidden>新建账号</button>
+          </nav>
+          <div class="consumption-nav-note">视频费用另计</div>
+        </aside>
+        <main class="consumption-main">
+          <header class="consumption-header">
+            <div>
+              <div class="consumption-title-line">
+                <strong id="infoManagementDialogTitle">消耗管理</strong>
+                <span>费用按所选服务商统计</span>
+              </div>
+              
+            </div>
+            <div class="consumption-header-actions">
+              <label class="admin-only">参考单价（元/张）<input id="referenceUnitPriceInput" type="number" min="0.01" step="0.01" /></label>
+              <button id="saveReferenceUnitPriceButton" class="ghost admin-only" type="button">保存参考单价</button>
+              <div class="consumption-range-tabs" aria-label="快捷日期">
+                <button type="button" data-info-range="today">今日</button>
+                <button type="button" data-info-range="yesterday">昨日</button>
+                <button class="active" type="button" data-info-range="month">本月</button>
+                <button type="button" data-info-range="custom">自定义</button>
+              </div>
+              <button id="closeInfoDialog" class="ghost" type="button">返回工作台</button>
+            </div>
+          </header>
+          <section class="info-dialog-panel active consumption-dashboard" data-info-panel="daily">
+            <div id="infoCustomRange" class="consumption-custom-range hidden">
+              <input id="infoDailyStartDate" type="date" aria-label="开始日期" />
+              <span>至</span>
+              <input id="infoDailyEndDate" type="date" aria-label="结束日期" />
+              <button id="refreshInfoDailyButton" class="ghost" type="button">应用日期</button>
+            </div>
+            <select id="costProviderSelect" aria-label="费用服务商"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select>
+            <select id="infoDailyUserFilter" class="hidden" aria-label="操作员筛选"><option value="">全部操作员</option></select>
+            <section class="consumption-kpis" aria-label="费用总览">
+              <article><span>已确认预估费用</span><strong id="costConfirmedAmount">¥0.00</strong><small id="costConfirmedImages">0 张生成成功</small></article>
+              <article class="risk"><span>待确认风险费用</span><strong id="costRiskAmount">¥0.00</strong><small id="costRiskImages">0 张结果不确定</small></article>
+              <article><span>最大可能费用</span><strong id="costMaximumAmount">¥0.00</strong><small>已确认 + 风险 + 历史估算</small></article>
+              <article class="historical"><span>历史估算</span><strong id="costHistoricalAmount">¥0.00</strong><small id="costHistoricalImages">旧记录仅供参考</small></article>
+            </section>
+            <section class="consumption-focus-grid">
+              <article class="consumption-surface consumption-trend-panel">
+                <header><div><strong>本期费用趋势</strong><span id="costRangeLabel">本月</span></div><div class="trend-legend"><span>已确认</span><span class="risk">风险</span><span class="historical">历史估算</span></div></header>
+                <div id="costTrendChart" class="cost-trend-chart"></div>
+              </article>
+              <article class="consumption-surface consumption-risk-panel">
+                <header><div><strong>需要处理</strong><span id="costRiskTaskCount">0 笔</span></div><em>不会自动重试</em></header>
+                <div id="costRiskTasks" class="cost-risk-tasks"></div>
+              </article>
+            </section>
+            <section class="consumption-surface people-cost-panel">
+              <header><div><strong>人员费用对比</strong><span>按最大可能费用排序</span></div><small>达到每日预警线只提醒，不停止生图</small></header>
+              <div id="infoDailyStatus" class="billing-status" role="status">正在读取费用...</div>
+              <div id="infoDailyTable" class="cost-people-table"></div>
+            </section>
+            <section class="consumption-surface cost-call-panel">
+              <header><div><strong>逐笔调用流水</strong><span>任务、请求编号及当时单价</span></div><label><input id="costRiskOnly" type="checkbox" /> 只看风险</label></header>
+              <div id="costCallTable" class="cost-call-table"></div>
+            </section>
+          </section>
+        <section class="info-dialog-panel" data-info-panel="tasks">
+          <div class="info-filter-row">
+            <input id="infoTaskDate" type="date" aria-label="流水日期" />
+            <input id="infoTaskSearch" type="search" placeholder="搜索任务 ID / 商品 / 模特 / 场景" />
+            <button id="refreshInfoTasksButton" class="ghost" type="button">刷新流水</button>
+          </div>
+          <div id="infoTaskStatus" class="billing-status" role="status">暂无流水。</div>
+          <div id="infoTaskTable" class="admin-table info-task-table"></div>
+        </section>
+        <section class="info-dialog-panel" data-info-panel="accounts">
+          <div class="info-filter-row">
+            <button id="refreshAdminAccountsButton" class="ghost" type="button">刷新账号</button>
+          </div>
+          <div id="adminAccountsStatus" class="billing-status" role="status">正在读取账号...</div>
+          <div id="adminAccountsTable" class="admin-table"></div>
+        </section>
+        <section class="info-dialog-panel" data-info-panel="newAccount" hidden>
+          <form id="infoAccountForm" class="billing-admin-form info-account-form">
+            <strong>新增子账号</strong>
+            <input name="username" type="text" autocomplete="off" placeholder="子账号名称" required />
+            <input name="password" type="password" autocomplete="new-password" placeholder="初始密码" required />
+            <button class="primary" type="submit">新增账号</button>
+          </form>
+          <div id="adminBillingActionStatus" class="form-status" role="status">填写账号信息后提交。</div>
+          <div id="infoAccountStatus" class="form-status" role="status">仅管理员可新建账号。</div>
+        </section>
+        <div class="info-dialog-note">最终金额以所选服务商账单为准。</div>
+        </main>
+      </div>
+    </div>
+
+    <div id="taskHistoryDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="taskHistoryDialogTitle">
+      <div class="task-dialog-card task-detail-card">
+        <header class="task-detail-head"><strong id="taskHistoryDialogTitle">历史任务</strong><button id="closeTaskHistoryButton" class="ghost">关闭</button></header>
+        <div class="task-detail-body"><div id="historyTaskList" class="task-history empty">暂无历史任务</div></div>
+      </div>
+    </div>
+    <div id="taskDetailDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="taskDetailTitle">
+      <div class="task-dialog-card task-detail-card">
+        <header class="task-detail-head">
+          <strong id="taskDetailTitle">任务详情</strong>
+          <button id="closeTaskDetailDialog" class="ghost" type="button">关闭</button>
+        </header>
+        <div id="taskDetailBody" class="task-detail-body"></div>
+      </div>
+    </div>
+
+    <div id="generationConfirmDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="generationConfirmTitle">
+      <div class="task-dialog-card generation-confirm-card">
+        <header class="generation-confirm-head">
+          <div>
+            <span>本次生图确认</span>
+            <strong id="generationConfirmTitle">确认生成这些图片吗？</strong>
+          </div>
+        </header>
+        <div id="generationConfirmBody" class="generation-confirm-body"></div>
+        <p class="generation-confirm-note">确认后才会正式提交生图任务；取消不会生成图片。</p>
+        <div class="task-dialog-actions">
+          <button id="cancelGenerationConfirm" class="ghost" type="button">取消</button>
+          <button id="submitGenerationConfirm" class="primary" type="button">确认生成</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="directorySettingsDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="directorySettingsTitle">
+      <div class="task-dialog-card directory-settings-card">
+        <header class="directory-settings-head">
+          <div>
+            <strong id="directorySettingsTitle">目录管理</strong>
+            <p>先选商品素材所在文件夹，再选图片输出文件夹；最后点“保存并扫描”才会生效。</p>
+          </div>
+          <button id="closeDirectorySettings" class="ghost" type="button">取消</button>
+        </header>
+        <div class="directory-setting-list">
+          <section class="directory-setting-row">
+            <div>
+              <strong>商品素材目录</strong>
+              <span>放每个商品文件夹和正面、侧面、背面参考图。</span>
+            </div>
+            <div class="path-control">
+              <input id="productRoot" type="text" value="/Users/levenwong/Downloads/产品白底图" placeholder="/Users/levenwong/Downloads/产品白底图" />
+              <button id="chooseProductRoot" class="path-picker-button" type="button">选择文件夹</button>
+            </div>
+          </section>
+          <section class="directory-setting-row">
+            <div>
+              <strong>出图保存目录</strong>
+              <span>AI 生成后的图片会按商品文件夹写到这里。</span>
+            </div>
+            <div class="path-control">
+              <input id="imagegenOutputRoot" type="text" value="" placeholder="启动后按当前配置自动填充" />
+              <button id="chooseOutputRoot" class="path-picker-button" type="button">选择文件夹</button>
+            </div>
+          </section>
+          <div class="directory-settings-note">
+            选择器只负责把路径带回这里；确认无误后，再点击保存并扫描。
+          </div>
+        </div>
+        <div id="directorySettingsStatus" class="form-status directory-settings-status" role="status">等待保存目录。</div>
+        <div class="task-dialog-actions">
+          <button id="scanButton" class="primary" type="button">保存并扫描</button>
+          <button id="cancelDirectorySettings" class="ghost" type="button">暂不保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="arkKeyDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="arkKeyDialogTitle">
+      <div class="task-dialog-card ark-key-card">
+        <strong id="arkKeyDialogTitle">配置出图密钥</strong>
+        <label class="ark-key-field"><span>模型服务商</span><select id="imageKeyProviderSelect"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select></label>
+        <label id="imageBaseUrlField" class="ark-key-field" hidden><span>接口地址</span><input id="imageBaseUrlInput" type="url" autocomplete="off" value="https://api.openai.com/v1" placeholder="https://api.openai.com/v1" /></label>
+        <label class="ark-key-field">
+          <span>AI 生图密钥</span>
+          <input id="arkKeyInput" type="password" autocomplete="off" placeholder="粘贴你的出图密钥" />
+        </label>
+        <div id="arkKeyConfigStatus" class="form-status" role="status">等待配置</div>
+        <div class="task-dialog-actions">
+          <button id="saveArkKeyButton" class="primary" type="button">保存并校验</button>
+          <button id="closeArkKeyConfig" class="ghost" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="accountArkKeyDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="accountArkKeyDialogTitle">
+      <div class="task-dialog-card ark-key-card">
+        <strong id="accountArkKeyDialogTitle">账号密钥设置</strong>
+        <label class="ark-key-field"><span>模型服务商</span><select id="accountImageKeyProviderSelect"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select></label>
+        <p id="accountArkKeyDialogMeta">给这个账号绑定自己的 AI 生图密钥。</p>
+        <label id="accountImageBaseUrlField" class="ark-key-field" hidden><span>接口地址</span><input id="accountImageBaseUrlInput" type="url" autocomplete="off" value="https://api.openai.com/v1" placeholder="https://api.openai.com/v1" /></label>
+        <label class="ark-key-field">
+          <span>AI 生图密钥</span>
+          <input id="accountArkKeyInput" type="password" autocomplete="off" placeholder="粘贴这个账号的出图密钥" />
+        </label>
+        <label class="ark-key-field">
+          <span>分账标识</span>
+          <input id="accountArkSplitItemInput" type="text" autocomplete="off" placeholder="可选，用于分账备注" />
+        </label>
+        <label class="ark-key-field">
+          <span>备注</span>
+          <input id="accountArkNoteInput" type="text" autocomplete="off" placeholder="可选，例如员工或平台说明" />
+        </label>
+        <div id="accountArkKeyStatus" class="form-status" role="status">等待配置</div>
+        <div class="task-dialog-actions">
+          <button id="saveAccountArkKeyButton" class="primary" type="button">保存密钥</button>
+          <button id="closeAccountArkKeyDialog" class="ghost" type="button">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="reviewIssueDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="reviewIssueDialogTitle">
+      <div class="task-dialog-card review-issue-dialog-card">
+        <header class="review-issue-dialog-head">
+          <div>
+            <strong id="reviewIssueDialogTitle">标记问题</strong>
+            <p id="reviewIssueDialogMeta">选择问题点后确认，系统会加入重出并写入整改 Prompt。</p>
+          </div>
+          <button id="closeReviewIssueDialog" class="ghost" type="button">关闭</button>
+        </header>
+        <div class="review-issue-dialog-body">
+          <img id="reviewIssueDialogImage" alt="" />
+          <section>
+            <div id="reviewIssueDialogInfo" class="review-issue-dialog-info"></div>
+            <textarea id="reviewIssueDialogNote" placeholder="写清问题和重出方向，例如：背后图形少了元素；牛仔面料缺少斜纹和水洗质感"></textarea>
+            <div id="reviewIssueDialogOptions" class="review-issue-dialog-options"></div>
+          </section>
+        </div>
+        <div id="reviewIssueDialogStatus" class="form-status" role="status">可多选问题类型和问题位置</div>
+        <div class="task-dialog-actions">
+          <button id="reviewDialogApprove" class="primary" type="button">通过</button>
+          <button id="reviewDialogRegenerate" class="ghost" type="button">标记重出</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="directoryPickerDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="directoryPickerTitle">
+      <div class="task-dialog-card directory-picker-card">
+        <header class="directory-picker-head">
+          <div>
+            <strong id="directoryPickerTitle">选择文件夹</strong>
+            <p id="directoryPickerHelp" class="directory-picker-help">进入目标文件夹后，点“使用此文件夹”带回目录管理。</p>
+          </div>
+          <button id="directoryPickerClose" class="ghost" type="button">返回目录管理</button>
+        </header>
+        <div class="directory-path-row">
+          <input id="directoryPickerPath" type="text" aria-label="当前文件夹路径" />
+          <button id="directoryPickerGo" class="ghost" type="button">打开</button>
+        </div>
+        <div id="directoryBreadcrumb" class="directory-breadcrumb" aria-label="当前目录层级"></div>
+        <div id="directoryPickerShortcuts" class="directory-shortcuts"></div>
+        <button id="directoryPickerUp" class="directory-up-button ghost" type="button">返回上级</button>
+        <div id="directoryPickerList" class="directory-list">正在读取文件夹...</div>
+        <div id="directoryPickerStatus" class="form-status" role="status">请选择一个文件夹</div>
+        <div class="task-dialog-actions">
+          <button id="directoryPickerSelect" class="primary" type="button">使用此文件夹</button>
+          <button class="ghost" type="button" data-directory-picker-cancel>取消选择</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="modelPickerDialog" class="picker-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="modelPickerTitle">
+      <section class="picker-card">
+        <header>
+          <div>
+            <strong id="modelPickerTitle">选择宠物模特</strong>
+            <span>可选多个模特</span>
+          </div>
+          <div class="picker-actions">
+            <button class="manager-entry admin-only" type="button" data-open-tab="modelPage">管理模特</button>
+            <button id="closeModelPicker" type="button">完成</button>
+          </div>
+        </header>
+        <div id="models" class="asset-grid picker-grid"></div>
+      </section>
+    </div>
+
+    <div id="scenePickerDialog" class="picker-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="scenePickerTitle">
+      <section class="picker-card">
+        <header>
+          <div>
+            <strong id="scenePickerTitle">选择出图场景</strong>
+            <span>可多选；要替换场景时回到这里重新勾选</span>
+          </div>
+          <div class="picker-actions">
+            <button id="selectAllScenes" class="ghost" type="button">全选</button>
+            <button class="manager-entry admin-only" type="button" data-open-tab="scenePage">管理场景</button>
+            <button id="closeScenePicker" type="button">完成</button>
+          </div>
+        </header>
+        <div id="scenes" class="scene-list picker-grid"></div>
+      </section>
+    </div>
+
+    <script src="/static/app.js?v=20261128-seedream55-v2"></script>
+    <script src="/static/review-layout.js?v=20261128-review-first"></script>
   </body>
 </html>

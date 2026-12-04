@@ -14,9 +14,6 @@ def build_starter_comfyui_template() -> dict:
         "supported_subcategories": ["春夏T恤", "马甲"],
         "views": ["front", "back", "side"],
         "required_inputs": [
-            "product_front",
-            "product_back",
-            "product_side",
             "model_front",
             "model_back",
             "model_side",

@@ -1,13 +1,45 @@
 from __future__ import annotations
 
+import socket
+import subprocess
+import sys
+import time
+import os
 from pathlib import Path
 
-from .comfyui import check_comfyui_endpoint, switch_workflow_template
 from .config import load_config, save_config
 from .models import RenderSelection
 from .service import PipelineService
 
+
+def _prepare_macos_graphics_environment() -> None:
+    if sys.platform != "darwin":
+        return
+    cache_root = Path.home() / "Library" / "Caches" / "PETCIRCLEImageSystem"
+    profile_root = Path.home() / "Library" / "Application Support" / "PETCIRCLEImageSystem" / "WebEngineProfile"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    profile_root.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("QT_WIDGETS_RHI", "0")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+    os.environ.setdefault("QSG_RHI_BACKEND", "software")
+    os.environ.setdefault("XDG_CACHE_HOME", str(cache_root))
+    chromium_flags = [
+        f"--disk-cache-dir={cache_root / 'chromium'}",
+        f"--user-data-dir={profile_root}",
+        "--disable-gpu",
+        "--disable-gpu-compositing",
+        "--disable-features=Metal",
+    ]
+    existing_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    merged_flags = " ".join(flag for flag in [existing_flags, *chromium_flags] if flag)
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = merged_flags
+
+
+_prepare_macos_graphics_environment()
+
 try:
+    from PySide6.QtCore import QTimer, QUrl
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import (
         QApplication,
         QFileDialog,
@@ -23,8 +55,12 @@ try:
         QVBoxLayout,
         QWidget,
     )
+    from PySide6.QtWebEngineWidgets import QWebEngineView
 except ImportError:  # pragma: no cover - dependency install may be pending on first setup
     QApplication = None
+    QIcon = object
+    QTimer = object
+    QUrl = object
     QFileDialog = object
     QFormLayout = object
     QHBoxLayout = object
@@ -35,8 +71,19 @@ except ImportError:  # pragma: no cover - dependency install may be pending on f
     QMessageBox = object
     QPushButton = object
     QPlainTextEdit = object
+    QWebEngineView = object
     QVBoxLayout = object
     QWidget = object
+
+
+APP_TITLE = "PETCIRCLE 智能出图 20260619 版本"
+APP_PORT = int(os.environ.get("PET_IMAGE_TOOL_APP_PORT", "8765"))
+
+
+def _is_local_port_open(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
+        client.settimeout(0.25)
+        return client.connect_ex(("127.0.0.1", port)) == 0
 
 
 def build_render_selection(model_breed: str, scene_names: str) -> RenderSelection | None:
@@ -45,6 +92,130 @@ def build_render_selection(model_breed: str, scene_names: str) -> RenderSelectio
     if not breed and not scenes:
         return None
     return RenderSelection(model_breed=breed, scene_names=scenes)
+
+
+class NativeWebWindow(QMainWindow):  # pragma: no cover - requires desktop window runtime
+    def __init__(self, config_path: Path, port: int = APP_PORT) -> None:
+        if QApplication is None or QWebEngineView is object:
+            raise RuntimeError("桌面端依赖未安装。请先安装 PySide6 后再启动 mac App。")
+        super().__init__()
+        self.config_path = config_path
+        self.port = port
+        self.project_root = config_path.resolve().parents[1]
+        self.url = f"http://127.0.0.1:{self.port}/"
+        self.server_process: subprocess.Popen[str] | None = None
+
+        self.setWindowTitle(APP_TITLE)
+        self.resize(1440, 920)
+        self.setMinimumSize(1180, 760)
+        self._set_app_icon()
+
+        self.web_view = QWebEngineView(self)
+        self.web_view.loadFinished.connect(self._handle_page_loaded)
+        self._show_loading_page()
+        self.setCentralWidget(self.web_view)
+
+        self._ensure_local_service()
+        self.keepalive_timer = QTimer(self)
+        self.keepalive_timer.timeout.connect(self._ensure_local_service)
+        self.keepalive_timer.start(3000)
+        QTimer.singleShot(350, self._load_when_ready)
+
+    def _show_loading_page(self) -> None:
+        self.web_view.setHtml(
+            """
+            <html><body style="margin:0;background:#f5f7fb;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;color:#111827">
+              <main style="height:100vh;display:grid;place-items:center">
+                <section style="text-align:center">
+                  <img src="qrc:/qt-project.org/logos/pysidelogo.png" style="display:none" />
+                  <h1 style="font-size:22px;margin:0 0 10px">PETCIRCLE宠物圈 智能生图系统</h1>
+                  <p style="margin:0;color:#667085">正在启动本地服务...</p>
+                </section>
+              </main>
+            </body></html>
+            """
+        )
+
+    def _set_app_icon(self) -> None:
+        icon_path = self.project_root / "pet_image_tool" / "web_static" / "petcircle-app-icon-256.png"
+        if not icon_path.exists():
+            return
+        icon = QIcon(str(icon_path))
+        self.setWindowIcon(icon)
+        app = QApplication.instance()
+        if app is not None:
+            app.setWindowIcon(icon)
+
+    def _ensure_local_service(self) -> None:
+        if _is_local_port_open(self.port):
+            return
+        log_dir = self.project_root / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = (log_dir / f"native_mac_app_{self.port}.log").open("a", encoding="utf-8")
+        env = os.environ.copy()
+        env["PYTHONPATH"] = _build_desktop_pythonpath(self.project_root, env.get("PYTHONPATH", ""))
+        env["PYTHONUNBUFFERED"] = "1"
+        if getattr(sys, "frozen", False):
+            command = [
+                sys.executable,
+                "--web",
+                "--config",
+                str(self.config_path),
+                "--web-host",
+                "127.0.0.1",
+                "--web-port",
+                str(self.port),
+            ]
+        else:
+            command = [
+                sys.executable,
+                "-S",
+                "-m",
+                "pet_image_tool",
+                "--web",
+                "--web-host",
+                "127.0.0.1",
+                "--web-port",
+                str(self.port),
+            ]
+        self.server_process = subprocess.Popen(
+            command,
+            cwd=self.project_root,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+
+    def _load_when_ready(self, attempts_left: int = 30) -> None:
+        if _is_local_port_open(self.port):
+            self.web_view.setUrl(QUrl(self.url))
+            return
+        if attempts_left <= 0:
+            self.web_view.setHtml(
+                "<h2 style='font-family:-apple-system;padding:32px'>本地服务启动失败</h2>"
+                f"<p style='font-family:-apple-system;padding:0 32px'>请查看 logs/native_mac_app_{self.port}.log。</p>"
+            )
+            return
+        time.sleep(0.1)
+        QTimer.singleShot(250, lambda: self._load_when_ready(attempts_left - 1))
+
+    def _handle_page_loaded(self, ok: bool) -> None:
+        if ok or self.web_view.url().toString() != self.url:
+            return
+        self.web_view.setHtml(
+            "<h2 style='font-family:-apple-system;padding:32px'>页面加载失败</h2>"
+            "<p style='font-family:-apple-system;padding:0 32px'>本地服务已启动，但页面没有成功载入。请关闭 App 后重新打开。</p>"
+        )
+
+    def closeEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if self.server_process is not None and self.server_process.poll() is None:
+            self.server_process.terminate()
+            try:
+                self.server_process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.server_process.kill()
+        super().closeEvent(event)
 
 
 class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 runtime
@@ -144,12 +315,6 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
         self.init_button = QPushButton("初始化工作区")
         self.init_button.clicked.connect(self._init_workspace)
         controls.addWidget(self.init_button)
-        self.check_comfy_button = QPushButton("检测 ComfyUI")
-        self.check_comfy_button.clicked.connect(self._check_comfyui)
-        controls.addWidget(self.check_comfy_button)
-        self.use_starter_button = QPushButton("切到 Starter 工作流")
-        self.use_starter_button.clicked.connect(self._use_starter_workflow)
-        controls.addWidget(self.use_starter_button)
         self.preview_button = QPushButton("预检任务")
         self.preview_button.clicked.connect(self._preview_jobs)
         controls.addWidget(self.preview_button)
@@ -229,34 +394,6 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
         self._append_status(f"初始化完成: 新建 {len(result.created_paths)} 项")
         for path in result.created_paths:
             self._append_status(f"- {path}")
-
-    def _check_comfyui(self) -> None:
-        try:
-            config = self._build_config()
-            workflow_path = config.workflow_template_path
-            endpoint = "http://127.0.0.1:8188"
-            if workflow_path.exists():
-                import json
-
-                payload = json.loads(workflow_path.read_text(encoding="utf-8"))
-                endpoint = payload.get("endpoint", endpoint).rsplit("/prompt", 1)[0]
-            result = check_comfyui_endpoint(endpoint)
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "检测失败", str(exc))
-            self._append_status(f"检测 ComfyUI 失败: {exc}")
-            return
-        self._append_status(f"ComfyUI 检测: ok={result.ok} endpoint={result.endpoint} message={result.message}")
-
-    def _use_starter_workflow(self) -> None:
-        try:
-            starter_path = self.config_path.parent.parent / "workflows" / "comfyui_starter_pet_scene.json"
-            switch_workflow_template(self.config_path, starter_path)
-            self._load_from_disk()
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "切换失败", str(exc))
-            self._append_status(f"切换 Starter 工作流失败: {exc}")
-            return
-        self._append_status(f"已切换到 Starter 工作流: {starter_path}")
 
     def _preview_jobs(self) -> None:
         config = self._build_config()
@@ -428,8 +565,20 @@ class MainWindow(QMainWindow):  # pragma: no cover - UI smoke requires PySide6 r
 
 def launch_app(config_path: Path) -> None:  # pragma: no cover
     if QApplication is None:
-        raise RuntimeError("PySide6 is not installed. Install project dependencies before launching the desktop UI.")
+        raise RuntimeError("桌面端依赖未安装。请先安装 PySide6 后再启动 mac App。")
     app = QApplication([])
-    window = MainWindow(config_path)
+    app.setApplicationName(APP_TITLE)
+    app.setOrganizationName("PETCIRCLE宠物圈")
+    window = NativeWebWindow(config_path)
     window.show()
     app.exec()
+
+
+def _build_desktop_pythonpath(project_root: Path, existing: str = "") -> str:
+    paths = [str(project_root)]
+    lib_root = project_root / ".venv" / "lib"
+    if lib_root.exists():
+        paths.extend(str(path) for path in sorted(lib_root.glob("python*/site-packages")) if path.exists())
+    if existing:
+        paths.append(existing)
+    return ":".join(paths)

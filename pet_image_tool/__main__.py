@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import sys
 from pathlib import Path
 
 from .batch import discover_product_inputs
-from .comfyui import check_comfyui_endpoint, list_comfyui_checkpoints, switch_workflow_template
 from .config import load_config
 from .models import RenderSelection
 from .service import PipelineService
@@ -20,6 +22,29 @@ def build_cli_selection(model_breed: str | None, scenes: list[str] | None) -> Re
     return RenderSelection(model_breed=breed, scene_names=scene_names)
 
 
+def switch_workflow_template(config_path: Path, workflow_template_path: Path) -> None:
+    payload = json.loads(config_path.read_text(encoding="utf-8"))
+    payload["workflow_template_path"] = str(workflow_template_path)
+    config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def resolve_config_path(config_value: str) -> Path:
+    path = Path(config_value)
+    if config_value != "config/app.yaml" or path.exists():
+        return path
+    if os.environ.get("PET_IMAGE_TOOL_APP_PORT") == "8766":
+        return path
+    runtime_path = Path.home() / "Library" / "Application Support" / "PETCIRCLEImageSystem" / "runtime" / "config" / "app.yaml"
+    if runtime_path.exists():
+        return runtime_path
+    bundle_root = getattr(sys, "_MEIPASS", "")
+    if bundle_root:
+        bundled_path = Path(bundle_root) / "config" / "app.yaml"
+        if bundled_path.exists():
+            return bundled_path
+    return path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Pet apparel image pipeline")
     parser.add_argument("--config", default="config/app.yaml")
@@ -28,7 +53,7 @@ def main() -> None:
     parser.add_argument("--web-host", default="127.0.0.1", help="Host for local web UI")
     parser.add_argument("--web-port", type=int, default=8765, help="Port for local web UI")
     parser.add_argument("--product", help="Run a single product by id or name")
-    parser.add_argument("--input-root", help="Folder containing the 6 required input images")
+    parser.add_argument("--input-root", help="Folder containing model_front/model_side/model_back true-dog worn images")
     parser.add_argument("--max-jobs", type=int, help="Limit single-product planning/run to the first N jobs for smoke testing")
     parser.add_argument("--batch-root", help="Root folder containing per-product input folders")
     parser.add_argument("--prepare-raw", help="Raw product folder containing 6 original images")
@@ -42,14 +67,7 @@ def main() -> None:
         const="",
         help="Export review_manifest.json to CSV. Optionally provide an output path.",
     )
-    parser.add_argument(
-        "--export-imagegen-jobs",
-        nargs="?",
-        const="",
-        help="Export planned $imagegen jobs to JSONL. Optionally provide an output path.",
-    )
-    parser.add_argument("--imagegen-output-root", help="Override output root written into exported $imagegen job package")
-    parser.add_argument("--export-delivery-package", help="Export pending $imagegen review items for a product/model to a delivery folder")
+    parser.add_argument("--export-delivery-package", help="Export approved review items for a product/model to a delivery folder")
     parser.add_argument("--validate-delivery-package", help="Validate a delivery package folder after export")
     parser.add_argument("--min-output-width", type=int, default=512, help="Minimum generated image width for output audit")
     parser.add_argument("--min-output-height", type=int, default=512, help="Minimum generated image height for output audit")
@@ -63,11 +81,6 @@ def main() -> None:
         action="store_true",
         help="When regenerating review items, include automatically failed audit items, not only manually marked regenerate items",
     )
-    parser.add_argument("--import-imagegen-output", help="Import a $imagegen output file into review_manifest.json")
-    parser.add_argument("--imagegen-prompt-summary", default="", help="Prompt summary for --import-imagegen-output traceability")
-    parser.add_argument("--imagegen-reference-image", action="append", help="Reference image used by --import-imagegen-output. Can be repeated.")
-    parser.add_argument("--scene-id", help="Scene id/name for --import-imagegen-output")
-    parser.add_argument("--view", choices=["front", "back", "side"], help="View for --import-imagegen-output")
     parser.add_argument("--build-asset-libraries", action="store_true", help="Create or supplement local model/scene prompt JSON libraries")
     parser.add_argument("--import-scene-presets", help="Import and rename recommended scene images into the configured scene library")
     parser.add_argument("--add-scene", help="Create a scene preset with this name")
@@ -84,13 +97,10 @@ def main() -> None:
     parser.add_argument("--model-breed", help="Manual model breed override")
     parser.add_argument("--scene", action="append", help="Manual scene override. Repeat for multiple scenes.")
     parser.add_argument("--init-workspace", action="store_true", help="Create missing operational folders and defaults")
-    parser.add_argument("--check-comfyui", help="Check a ComfyUI base URL such as http://127.0.0.1:8188")
-    parser.add_argument("--list-comfyui-models", help="List ComfyUI checkpoints from a base URL such as http://127.0.0.1:8188")
-    parser.add_argument("--use-starter-workflow", action="store_true", help="Switch config to the starter ComfyUI workflow template")
     parser.add_argument("--use-openai-image-workflow", action="store_true", help="Switch config to the OpenAI Image API edit workflow template")
     args = parser.parse_args()
 
-    config_path = Path(args.config)
+    config_path = resolve_config_path(args.config)
     if args.web:
         launch_web_app(config_path, host=args.web_host, port=args.web_port)
         return
@@ -102,12 +112,10 @@ def main() -> None:
         and not args.readiness_check
         and not args.audit_outputs
         and args.export_review_csv is None
-        and args.export_imagegen_jobs is None
         and not args.export_delivery_package
         and not args.validate_delivery_package
         and not args.preview_review_regeneration
         and not args.regenerate_review_items
-        and not args.import_imagegen_output
         and not args.build_asset_libraries
         and not args.import_scene_presets
         and not args.add_scene
@@ -117,19 +125,10 @@ def main() -> None:
         and not args.prepare_raw
         and not args.prepared_root
         and not args.init_workspace
-        and not args.check_comfyui
-        and not args.list_comfyui_models
-        and not args.use_starter_workflow
         and not args.use_openai_image_workflow
         and not args.web
     ):
         launch_app(config_path)
-        return
-
-    if args.use_starter_workflow:
-        starter_path = Path.cwd() / "workflows" / "comfyui_starter_pet_scene.json"
-        switch_workflow_template(config_path, starter_path)
-        print(f"switched workflow_template_path -> {starter_path}")
         return
 
     if args.use_openai_image_workflow:
@@ -169,32 +168,6 @@ def main() -> None:
         output_path = Path(args.export_review_csv) if args.export_review_csv else None
         csv_path = service.export_review_manifest_csv(config, output_path)
         print(f"review-csv: {csv_path}")
-        return
-
-    if args.export_imagegen_jobs is not None:
-        output_path = Path(args.export_imagegen_jobs) if args.export_imagegen_jobs else None
-        if args.batch_root:
-            package_path = service.export_imagegen_batch_job_package(
-                config,
-                batch_root=Path(args.batch_root),
-                output_path=output_path,
-                selection=selection,
-                max_jobs=args.max_jobs,
-                output_root=Path(args.imagegen_output_root).expanduser() if args.imagegen_output_root else None,
-            )
-        else:
-            if not args.product or not args.input_root:
-                parser.error("--export-imagegen-jobs requires --product and --input-root, or --batch-root")
-            package_path = service.export_imagegen_job_package(
-                config,
-                input_root=Path(args.input_root),
-                product_ref=args.product,
-                output_path=output_path,
-                selection=selection,
-                max_jobs=args.max_jobs,
-                output_root=Path(args.imagegen_output_root).expanduser() if args.imagegen_output_root else None,
-            )
-        print(f"imagegen-jobs: {package_path}")
         return
 
     if args.export_delivery_package:
@@ -239,23 +212,6 @@ def main() -> None:
             view_classifier=view_classifier,
         )
         print(f"review-regenerate total={summary.total} succeeded={summary.succeeded} failed={summary.failed}")
-        return
-
-    if args.import_imagegen_output:
-        if not args.product or not args.model_breed or not args.scene_id or not args.view or not args.input_root:
-            parser.error("--import-imagegen-output requires --product, --model-breed, --scene-id, --view, and --input-root")
-        manifest_path = service.import_imagegen_output_to_review(
-            config,
-            product_name=args.product,
-            model_breed=args.model_breed,
-            scene_id=args.scene_id,
-            view=args.view,
-            output_path=Path(args.import_imagegen_output),
-            input_root=Path(args.input_root),
-            prompt_summary=args.imagegen_prompt_summary,
-            reference_images=[Path(path) for path in args.imagegen_reference_image or []],
-        )
-        print(f"imagegen-review-import: {manifest_path}")
         return
 
     if args.build_asset_libraries:
@@ -314,18 +270,6 @@ def main() -> None:
         print(f"deleted={service.delete_model_preset(config, args.delete_model)} model={args.delete_model}")
         return
 
-    if args.check_comfyui:
-        result = check_comfyui_endpoint(args.check_comfyui)
-        print(f"ok={result.ok} endpoint={result.endpoint} message={result.message}")
-        return
-
-    if args.list_comfyui_models:
-        result = list_comfyui_checkpoints(args.list_comfyui_models)
-        print(f"ok={result.ok} endpoint={result.endpoint} message={result.message}")
-        for checkpoint in result.checkpoints:
-            print(checkpoint)
-        return
-
     if args.preflight and args.product and args.input_root:
         report = service.preflight(config, Path(args.input_root), args.product, selection=selection, max_jobs=args.max_jobs)
         print(service.format_preflight_report(report))
@@ -356,7 +300,7 @@ def main() -> None:
         print(service.format_batch_summary(summary))
         return
 
-    parser.error("Use --ui, --init-workspace, --check-comfyui, --use-starter-workflow, --use-openai-image-workflow, --preflight, --readiness-check, --audit-outputs, --regenerate-review-items, --build-asset-libraries, or provide --product with --input-root, or provide --batch-root, or provide --prepare-raw with --prepared-root")
+    parser.error("Use --ui, --init-workspace, --use-openai-image-workflow, --preflight, --readiness-check, --audit-outputs, --regenerate-review-items, --build-asset-libraries, or provide --product with --input-root, or provide --batch-root, or provide --prepare-raw with --prepared-root")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,9 @@ dependencies = [
   "PySide6",
   "torch",
   "transformers",
+  "psycopg[binary]",
+  "bcrypt",
+  "itsdangerous",
 ]
 
 [tool.setuptools.packages.find]

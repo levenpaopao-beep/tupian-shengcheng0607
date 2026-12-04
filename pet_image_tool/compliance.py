@@ -3,6 +3,9 @@ from __future__ import annotations
 from .models import ProductRecord, RuleSet, ValidationResult
 
 
+WEB_UI_RESTART_HINT = "如果 Web UI 仍报旧错误，请双击项目根目录的“重启 Web UI.command”重启服务后再继续。"
+
+
 class ComplianceValidator:
     def validate(
         self,
@@ -16,7 +19,7 @@ class ComplianceValidator:
         reasons: list[str] = []
         category_rule = rules.category_rules.get(product.subcategory)
         if category_rule is None:
-            reasons.append(f"未找到品类规则: {product.subcategory}")
+            reasons.append(f"未找到品类规则: {product.subcategory}。{WEB_UI_RESTART_HINT}")
             return ValidationResult(passed=False, reasons=reasons)
 
         if chosen_breed in category_rule.banned_breeds:

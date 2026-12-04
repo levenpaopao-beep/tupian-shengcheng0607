@@ -5,7 +5,6 @@ from pathlib import Path
 import shutil
 
 from .config import load_config
-from .workflow_scaffold import build_starter_comfyui_template
 
 
 @dataclass(slots=True)
@@ -40,26 +39,17 @@ def bootstrap_workspace(project_root: Path, config_path: Path) -> WorkspaceBoots
             workflow_path.write_text(
                 """{
   "workflow_id": "spring-summer-top",
-  "engine_mode": "mock-comfyui",
-  "endpoint": "http://127.0.0.1:8188/prompt",
+  "engine_mode": "doubao-primary",
   "supported_subcategories": ["春夏T恤", "马甲"],
-  "required_inputs": ["product_front", "product_back", "product_side", "model_front", "model_back", "model_side"],
+  "required_inputs": ["model_front", "model_back", "model_side"],
   "view_map": {"front": "model_front", "back": "model_back"},
   "prompt_template": {
-    "10": {"inputs": {"product_image": "{{input.product_front}}", "scene_image": "{{scene.background}}"}},
+    "10": {"inputs": {"product_image": "{{input.model_view}}", "scene_image": "{{scene.background}}"}},
     "11": {"inputs": {"model_image": "{{model.reference}}", "scene_name": "{{job.scene_id}}", "product_name": "{{job.product_name}}"}}
   }
 }""",
                 encoding="utf-8",
             )
         created_paths.append(workflow_path)
-
-    starter_path = project_root / "workflows" / "comfyui_starter_pet_scene.json"
-    if not starter_path.exists():
-        starter_path.parent.mkdir(parents=True, exist_ok=True)
-        import json
-
-        starter_path.write_text(json.dumps(build_starter_comfyui_template(), ensure_ascii=False, indent=2), encoding="utf-8")
-        created_paths.append(starter_path)
 
     return WorkspaceBootstrapResult(created_paths=created_paths)

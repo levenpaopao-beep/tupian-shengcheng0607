@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from urllib import request
 
 
 @dataclass(slots=True)
@@ -31,19 +30,12 @@ def production_requirement_issues(workflow_template_path: Path, object_info: dic
     if workflow.get("engine_mode") != "comfyui_http":
         return []
 
-    requirements = workflow.get("production_requirements") or {}
-    if not requirements.get("enabled"):
-        return [
-            WorkflowRequirementIssue(
-                "WORKFLOW_NOT_PRODUCTION_READY",
-                "当前 ComfyUI 工作流未声明产品图、模特图、场景图参考控制要求，不能用于正式批量生成。",
-            )
-        ]
-
-    issues: list[WorkflowRequirementIssue] = []
-    issues.extend(_missing_local_file_issues(workflow_template_path, requirements))
-    issues.extend(_missing_node_issues(workflow, requirements, object_info))
-    return issues
+    return [
+        WorkflowRequirementIssue(
+            "COMFYUI_REMOVED",
+            "当前版本已移除 ComfyUI 出图入口，请使用 AI 生图。",
+        )
+    ]
 
 
 def _missing_local_file_issues(workflow_template_path: Path, requirements: dict) -> list[WorkflowRequirementIssue]:
@@ -57,33 +49,6 @@ def _missing_local_file_issues(workflow_template_path: Path, requirements: dict)
             expected = " 或 ".join(str(path) for path in resolved) if resolved else label
             issues.append(WorkflowRequirementIssue("REQUIRED_MODEL_FILE_MISSING", f"缺少 {label}: {expected}"))
     return issues
-
-
-def _missing_node_issues(workflow: dict, requirements: dict, object_info: dict | None) -> list[WorkflowRequirementIssue]:
-    required_nodes = [str(node) for node in requirements.get("required_comfyui_nodes", [])]
-    if not required_nodes:
-        return []
-    if object_info is None:
-        endpoint = str(workflow.get("endpoint", "http://127.0.0.1:8188/prompt"))
-        base_url = endpoint.rsplit("/", 1)[0]
-        try:
-            object_info = fetch_comfyui_object_info(base_url)
-        except Exception as exc:  # noqa: BLE001
-            return [WorkflowRequirementIssue("COMFYUI_NODE_CHECK_FAILED", f"无法读取 ComfyUI 节点列表: {exc}")]
-
-    available = set(object_info)
-    return [
-        WorkflowRequirementIssue("REQUIRED_COMFYUI_NODE_MISSING", f"缺少 ComfyUI 节点: {node}")
-        for node in required_nodes
-        if node not in available
-    ]
-
-
-def fetch_comfyui_object_info(base_url: str) -> dict:
-    normalized = base_url.rstrip("/")
-    req = request.Request(f"{normalized}/object_info", method="GET")
-    with request.urlopen(req, timeout=5) as response:
-        return json.loads(response.read().decode("utf-8"))
 
 
 def _resolve_requirement_path(project_root: Path, path_text: str) -> Path:
