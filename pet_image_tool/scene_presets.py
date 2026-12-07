@@ -37,6 +37,7 @@ class ScenePresetStore:
         default_model_breed: str = "",
         enabled: bool = True,
         overwrite: bool = False,
+        scene_id: str | None = None,
     ) -> ScenePreset:
         return self.save(
             scene_root=scene_root,
@@ -49,6 +50,7 @@ class ScenePresetStore:
             image_paths=image_paths,
             enabled=enabled,
             overwrite=overwrite,
+            scene_id=scene_id,
         )
 
     def save(
@@ -63,8 +65,10 @@ class ScenePresetStore:
         image_paths: list[Path],
         enabled: bool = True,
         overwrite: bool = False,
+        scene_id: str | None = None,
     ) -> ScenePreset:
         clean_name = _clean_scene_name(scene_name)
+        storage_id = _clean_scene_name(scene_id) if scene_id is not None else clean_name
         if not clean_name:
             raise ValueError("Scene name is required")
         if not positive_prompt.strip():
@@ -72,7 +76,7 @@ class ScenePresetStore:
         if not image_paths:
             raise ValueError(f"Scene image is required: {clean_name}")
 
-        scene_dir = scene_root / clean_name
+        scene_dir = scene_root / storage_id
         manifest_path = scene_dir / "manifest.json"
         if manifest_path.exists() and not overwrite:
             raise ValueError(f"Scene already exists: {clean_name}")
@@ -93,7 +97,7 @@ class ScenePresetStore:
         _write_thumbnail(variants[0], scene_dir / "thumbnail.png")
 
         payload = {
-            "scene_id": clean_name,
+            "scene_id": storage_id,
             "label": clean_name,
             "category": category,
             "note": note,
@@ -107,7 +111,7 @@ class ScenePresetStore:
         }
         manifest_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return ScenePreset(
-            scene_id=clean_name,
+            scene_id=storage_id,
             label=clean_name,
             root=scene_dir,
             category=category,
@@ -148,18 +152,33 @@ class ScenePresetStore:
         clean_name = _clean_scene_name(scene_name.split("#", 1)[0])
         if not clean_name:
             return False
-        scene_dir = scene_root / clean_name
-        if not scene_dir.exists():
-            return False
+        moved = False
         deleted_root = scene_root / "_deleted_assets"
         deleted_root.mkdir(parents=True, exist_ok=True)
-        target = deleted_root / clean_name
-        index = 2
-        while target.exists():
-            target = deleted_root / f"{clean_name}-{index}"
-            index += 1
-        shutil.move(str(scene_dir), str(target))
-        return True
+        scene_dir = scene_root / clean_name
+        if scene_dir.exists():
+            shutil.move(str(scene_dir), str(_unique_deleted_target(deleted_root / clean_name)))
+            moved = True
+        for scene_image in sorted(scene_root.glob(f"{clean_name}.*")):
+            if scene_image.is_file() and scene_image.suffix in IMAGE_SUFFIXES:
+                shutil.move(str(scene_image), str(_unique_deleted_target(deleted_root / scene_image.name)))
+                moved = True
+        return moved
+
+    def permanently_delete(self, scene_root: Path, scene_name: str) -> bool:
+        clean_name = _clean_scene_name(scene_name.split("#", 1)[0])
+        if not clean_name:
+            return False
+        deleted = False
+        scene_dir = scene_root / clean_name
+        if scene_dir.exists() and scene_dir.is_dir():
+            shutil.rmtree(scene_dir)
+            deleted = True
+        for scene_image in sorted(scene_root.glob(f"{clean_name}.*")):
+            if scene_image.is_file() and scene_image.suffix in IMAGE_SUFFIXES:
+                scene_image.unlink()
+                deleted = True
+        return deleted
 
     @staticmethod
     def _validate_image(image_path: Path) -> None:
@@ -361,6 +380,17 @@ def _default_model_for_scene(scene_name: str) -> str:
 
 def _clean_scene_name(value: str) -> str:
     return re.sub(r"[\\/:*?\"<>|]", "-", value).strip()
+
+
+def _unique_deleted_target(target: Path) -> Path:
+    if not target.exists():
+        return target
+    index = 2
+    while True:
+        candidate = target.with_name(f"{target.stem}-{index}{target.suffix}")
+        if not candidate.exists():
+            return candidate
+        index += 1
 
 
 def _normalized_suffix(path: Path) -> str:

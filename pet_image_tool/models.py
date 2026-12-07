@@ -130,6 +130,7 @@ class RenderJob:
 @dataclass(slots=True)
 class RenderSelection:
     model_breed: str = ""
+    model_breeds: list[str] = field(default_factory=list)
     scene_names: list[str] = field(default_factory=list)
     allow_scene_aliases: bool = False
 
@@ -217,6 +218,7 @@ class OutputAuditItem:
     product_name: str
     scene_id: str
     model_breed: str
+    model_id: str
     view: str
     output_path: Path
     input_root: Path

@@ -5,9 +5,6 @@ from pathlib import Path
 
 
 REQUIRED_INPUTS = {
-    "product_front.png",
-    "product_back.png",
-    "product_side.png",
     "model_front.png",
     "model_back.png",
     "model_side.png",

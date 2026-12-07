@@ -6,7 +6,6 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
-from .comfyui import check_comfyui_endpoint
 from .models import BatchRunSummary, RenderJob
 from .workflow_requirements import production_requirement_issues
 
@@ -70,12 +69,7 @@ class RunManager:
             return "OpenAI Image preflight failed: OPENAI_API_KEY is not set"
         if workflow.get("engine_mode") != "comfyui_http":
             return ""
-        endpoint = str(workflow.get("endpoint", "http://127.0.0.1:8188/prompt"))
-        base_url = endpoint.rsplit("/", 1)[0]
-        health = check_comfyui_endpoint(base_url)
-        if health.ok:
-            return ""
-        return f"ComfyUI preflight failed: {health.message}"
+        return "当前版本已移除 ComfyUI 出图入口，请使用 AI 生图。"
 
     @staticmethod
     def _ensure_schema(db_path: Path) -> None:
@@ -151,7 +145,7 @@ class RunManager:
                     job.model_breed,
                     job.view,
                     str(job.output_path),
-                    str(job.input_images["product_front"].parent),
+                    str(job.input_images["model_front"].parent),
                     str(job.locked_params.get("workflow_template_path", "")),
                     str(job.locked_params.get("selection_mode", "")),
                     status,
