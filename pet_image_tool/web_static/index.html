@@ -156,8 +156,9 @@
                 </div>
                 <button id="openScenePicker" class="ghost" type="button">选择场景</button>
               </article>
-              <label class="generation-select-field"><span>模型服务商</span><select id="imageProviderSelect" aria-label="模型服务商"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select></label>
-              <label id="arkModelField" class="generation-select-field"><span>生图模型</span><select id="arkModelInput" aria-label="生图模型"><option value="account">原模型</option><option value="doubao-seedream-5-5-261028">Seedream 5.5</option></select></label>
+              <label id="imageProviderField" class="generation-select-field" hidden><span>模型服务商</span><select id="imageProviderSelect" aria-label="模型服务商"><option value="ark">豆包</option><option value="openai">OpenAI</option></select></label>
+              <label id="arkModelField" class="generation-select-field"><span>生图模型</span><select id="arkModelInput" aria-label="生图模型"><option value="account">豆包-seedream5.0</option><option value="doubao-seedream-5-5-261028">豆包-seedream5.5</option><option value="openai:gpt-image-2">OpenAI-gpt-image-2</option></select></label>
+              <label id="promptVersionField" class="generation-select-field"><span>提示词版本</span><select id="promptVersionSelect" aria-label="提示词版本"><option value="v6.0" selected>自然真实新版（v6.0）</option><option value="v5.1.5">原版（v5.1.5）</option></select></label>
               <label class="generation-select-field">
                 <span>比例</span>
                 <select id="arkAspectRatio" aria-label="出图比例">
@@ -367,7 +368,7 @@
               <input id="infoDailyEndDate" type="date" aria-label="结束日期" />
               <button id="refreshInfoDailyButton" class="ghost" type="button">应用日期</button>
             </div>
-            <select id="costProviderSelect" aria-label="费用服务商"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select>
+            <select id="costProviderSelect" aria-label="费用服务商"><option value="all" selected>全部服务商</option><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select>
             <select id="infoDailyUserFilter" class="hidden" aria-label="操作员筛选"><option value="">全部操作员</option></select>
             <section class="consumption-kpis" aria-label="费用总览">
               <article><span>已确认预估费用</span><strong id="costConfirmedAmount">¥0.00</strong><small id="costConfirmedImages">0 张生成成功</small></article>
@@ -455,7 +456,7 @@
     <div id="arkKeyDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="arkKeyDialogTitle">
       <div class="task-dialog-card ark-key-card">
         <strong id="arkKeyDialogTitle">配置出图密钥</strong>
-        <label class="ark-key-field"><span>模型服务商</span><select id="imageKeyProviderSelect"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select></label>
+        <label class="ark-key-field"><span>模型服务商</span><select id="imageKeyProviderSelect"><option value="ark">豆包</option><option value="openai">OpenAI</option></select></label>
         <label id="imageBaseUrlField" class="ark-key-field" hidden><span>接口地址</span><input id="imageBaseUrlInput" type="url" autocomplete="off" value="https://api.openai.com/v1" placeholder="https://api.openai.com/v1" /></label>
         <label class="ark-key-field">
           <span>AI 生图密钥</span>
@@ -472,7 +473,7 @@
     <div id="accountArkKeyDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="accountArkKeyDialogTitle">
       <div class="task-dialog-card ark-key-card">
         <strong id="accountArkKeyDialogTitle">账号密钥设置</strong>
-        <label class="ark-key-field"><span>模型服务商</span><select id="accountImageKeyProviderSelect"><option value="ark">豆包</option><option value="openai">OpenAI</option><option value="openai_official">OpenAI 官方</option></select></label>
+        <label class="ark-key-field"><span>模型服务商</span><select id="accountImageKeyProviderSelect"><option value="ark">豆包</option><option value="openai">OpenAI</option></select></label>
         <p id="accountArkKeyDialogMeta">给这个账号绑定自己的 AI 生图密钥。</p>
         <label id="accountImageBaseUrlField" class="ark-key-field" hidden><span>接口地址</span><input id="accountImageBaseUrlInput" type="url" autocomplete="off" value="https://api.openai.com/v1" placeholder="https://api.openai.com/v1" /></label>
         <label class="ark-key-field">

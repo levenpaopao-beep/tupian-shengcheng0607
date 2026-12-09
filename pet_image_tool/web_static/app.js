@@ -195,6 +195,7 @@ const els = {
   exportBatchImagegenButton: document.getElementById("exportBatchImagegenButton"),
   arkModelInput: document.getElementById("arkModelInput"),
   arkModelField: document.getElementById("arkModelField"),
+  promptVersionSelect: document.getElementById("promptVersionSelect"),
   arkAspectRatio: document.getElementById("arkAspectRatio"),
   imagegenBatchStatusButton: document.getElementById("imagegenBatchStatusButton"),
   importImagegenBatchButton: document.getElementById("importImagegenBatchButton"),
@@ -794,7 +795,7 @@ async function refreshOperatorDailySummary() {
   const query = new URLSearchParams();
   if (els.infoDailyStartDate?.value) query.set("startDate", els.infoDailyStartDate.value);
   if (els.infoDailyEndDate?.value) query.set("endDate", els.infoDailyEndDate.value);
-  query.set("provider", els.costProviderSelect?.value || "ark");
+  query.set("provider", els.costProviderSelect?.value || "all");
   const payload = await requestJson(`/api/consumption/cost-dashboard?${query.toString()}`);
   state.costDashboard = payload;
   state.operatorDailySummary = payload.people || [];
@@ -827,10 +828,20 @@ function renderOperatorDailySummary() {
   const totals = dashboard.totals || {};
   const people = dashboard.people || [];
   if (els.costConfirmedAmount) els.costConfirmedAmount.textContent = costMoney(totals.confirmed_cents);
-  if (els.costConfirmedImages) els.costConfirmedImages.textContent = `${Number(totals.confirmed_images || 0).toLocaleString()} 张生成成功`;
+  if (els.costConfirmedImages) {
+    const discText = totals.discounted_confirmed_cents != null && totals.discounted_confirmed_cents !== totals.confirmed_cents
+      ? ` · 预计折后 ${costMoney(totals.discounted_confirmed_cents)}`
+      : "";
+    els.costConfirmedImages.textContent = `${Number(totals.confirmed_images || 0).toLocaleString()} 张生成成功${discText}`;
+  }
   if (els.costRiskAmount) els.costRiskAmount.textContent = costMoney(totals.risk_cents);
   if (els.costRiskImages) els.costRiskImages.textContent = `${Number(totals.risk_images || 0).toLocaleString()} 张结果不确定`;
-  if (els.costMaximumAmount) els.costMaximumAmount.textContent = costMoney(totals.maximum_cents);
+  if (els.costMaximumAmount) {
+    const maxDisc = totals.discounted_maximum_cents != null && totals.discounted_maximum_cents !== totals.maximum_cents
+      ? `（折后 ${costMoney(totals.discounted_maximum_cents)}）`
+      : "";
+    els.costMaximumAmount.textContent = `${costMoney(totals.maximum_cents)}${maxDisc}`;
+  }
   if (els.costHistoricalAmount) els.costHistoricalAmount.textContent = costMoney(totals.historical_cents);
   if (els.costHistoricalImages) els.costHistoricalImages.textContent = `${Number(totals.historical_images || 0).toLocaleString()} 张旧记录`;
   if (els.infoDailyStatus) els.infoDailyStatus.textContent = people.length ? `共 ${people.length} 人` : "当前日期范围暂无费用记录。";
@@ -847,10 +858,6 @@ function costMoney(cents) {
 
 function renderCostTrend(rows) {
   if (!els.costTrendChart) return;
-  if (isOpenAIProvider(state.costDashboard?.provider)) {
-    els.costTrendChart.innerHTML = `<div class="cost-empty">费用待账单核对</div>`;
-    return;
-  }
   if (!rows.length) {
     els.costTrendChart.innerHTML = `<div class="cost-empty">当前日期范围暂无费用趋势</div>`;
     return;
@@ -886,7 +893,7 @@ function renderCostPeople(rows) {
         <span class="person-cell"><b>${escapeHtml(String(row.username || "?").slice(0, 1))}</b><strong>${escapeHtml(row.username || "未归属")}</strong></span>
         <span>${costMoney(row.maximum_cents)} / ${costMoney(row.daily_warning_cents)}</span>
         <span class="warning-progress"><i><b style="width:${percent}%"></b></i><em>${Number(row.warning_percent || 0).toFixed(0)}%</em></span>
-        <span>${costMoney(row.confirmed_cents)}</span><span class="risk-value">${costMoney(row.risk_cents)}</span>
+        <span>${costMoney(row.confirmed_cents)}${row.discounted_confirmed_cents != null && row.discounted_confirmed_cents !== row.confirmed_cents ? `<small>（折后 ${costMoney(row.discounted_confirmed_cents)}）</small>` : ""}</span><span class="risk-value">${costMoney(row.risk_cents)}</span>
         <span>${Number(row.confirmed_images || 0) + Number(row.historical_images || 0)} 张</span>
         <span><mark class="cost-status ${row.warning_triggered ? "alert" : Number(row.warning_percent || 0) >= 80 ? "near" : "normal"}">${status}</mark></span>
         <span>${isAdminAccount() ? `<button class="text-button" type="button" data-warning-user="${row.user_id}" data-warning-cents="${row.daily_warning_cents}">设置预警</button>` : "查看自己"}</span>
@@ -903,8 +910,8 @@ function renderCostCalls(rows) {
       <span>${escapeHtml(formatTaskTime(row.created_at))}</span><span><strong>${escapeHtml(row.username || "-")}</strong><small>${escapeHtml(row.product_name || "-")}</small></span>
       <span><strong>${escapeHtml(displayTaskId(row.task_id))}</strong><small>${escapeHtml(row.request_id || "未记录")}</small></span>
       <span><strong>${escapeHtml(row.provider_label || row.endpoint_id || "未记录")}</strong><small>${escapeHtml(row.model || "-")}</small></span>
-      <span>${Number(row.confirmed_images || row.risk_images || row.historical_images || 0)} 张 × ${costMoney(row.unit_price_cents)}</span>
-      <span>${costMoney(row.confirmed_cents)}</span><span class="risk-value">${costMoney(row.risk_cents)}</span>
+      <span>${Number(row.confirmed_images || row.risk_images || row.historical_images || 0)} 张 × ${costMoney(row.unit_price_cents)}${Number(row.input_images || 0) > 0 && /5-5|5\.5/i.test(String(row.model || "")) ? `<small>（${row.input_images}入+1出）</small>` : ""}</span>
+      <span>${costMoney(row.confirmed_cents)}${row.discount_label && row.discounted_confirmed_cents != null ? `<small>（${escapeHtml(row.discount_label)} ${costMoney(row.discounted_confirmed_cents)}）</small>` : ""}</span><span class="risk-value">${costMoney(row.risk_cents)}</span>
       <span><mark class="cost-status ${row.status === "uncertain" ? "near" : row.status === "historical" ? "historical" : row.status === "confirmed" ? "normal" : "muted"}">${escapeHtml(row.status_label || "-")}</mark></span>
     </div>`).join("")}` : `<div class="cost-empty">没有符合条件的调用记录</div>`;
 }
@@ -1258,27 +1265,42 @@ function imageProviderLabel(provider) {
   return provider === "openai_official" ? "OpenAI 官方" : isOpenAIProvider(provider) ? "OpenAI" : "豆包";
 }
 
+function selectedModelSelection() {
+  const raw = els.arkModelInput?.value || "account";
+  if (raw === "openai:gpt-image-2") {
+    return { provider: "openai", arkModel: "account", label: "OpenAI-gpt-image-2" };
+  }
+  if (raw === "doubao-seedream-5-5-261028") {
+    return { provider: "ark", arkModel: "doubao-seedream-5-5-261028", label: "豆包-seedream5.5" };
+  }
+  return { provider: "ark", arkModel: "account", label: "豆包-seedream5.0" };
+}
+
 function selectedImageProvider() {
-  return els.imageProviderSelect?.value || "ark";
+  return selectedModelSelection().provider;
 }
 
 function applyImageProviderConfig(config) {
   if (!config) return;
   state.imageProviderConfig = config;
-  if (els.imageProviderSelect) els.imageProviderSelect.value = config.selected_provider || "ark";
+  const provider = isOpenAIProvider(config.selected_provider) ? "openai" : "ark";
+  if (els.imageProviderSelect) els.imageProviderSelect.value = provider;
+  if (els.arkModelInput) {
+    els.arkModelInput.value = provider === "openai" ? "openai:gpt-image-2" : (config.selected_model || "account");
+  }
   renderImageProviderStatus();
 }
 
 function renderImageProviderStatus() {
-  const binding = state.imageProviderConfig?.providers?.[selectedImageProvider()] || {};
+  const sel = selectedModelSelection();
+  if (els.imageProviderSelect) els.imageProviderSelect.value = sel.provider;
+  const binding = state.imageProviderConfig?.providers?.[sel.provider] || {};
   state.arkReadiness = { ready: Boolean(binding.bound), status: binding.bound ? "saved" : "missing", message: binding.bound ? "密钥已保存" : "请配置所选服务商的密钥" };
-  if (els.arkModelInput) els.arkModelInput.value = state.imageProviderConfig?.selected_model || "account";
   if (els.arkModelField) {
-    const hidden = isOpenAIProvider(selectedImageProvider());
-    els.arkModelField.hidden = hidden;
-    els.arkModelField.style.display = hidden ? "none" : "";
+    els.arkModelField.hidden = false;
+    els.arkModelField.style.display = "";
   }
-  els.configSummary.textContent = `${binding.label || "豆包"} · ${binding.bound ? "密钥已保存" : "需配置密钥"}`;
+  els.configSummary.textContent = `${sel.label} · ${binding.bound ? "密钥已保存" : "需配置密钥"}`;
   els.configSummary.title = binding.bound ? "可使用当前账号已保存的密钥" : "请先配置所选服务商的密钥";
 }
 
@@ -1321,16 +1343,17 @@ function renderAdminImageKeyBinding() {
 
 async function changeImageProvider() {
   const previousModel = state.imageProviderConfig?.selected_model || "account";
-  const previous = state.imageProviderConfig?.selected_provider || "ark";
-  const provider = selectedImageProvider();
+  const previous = isOpenAIProvider(state.imageProviderConfig?.selected_provider) ? "openai" : "ark";
+  const sel = selectedModelSelection();
+  if (els.imageProviderSelect) els.imageProviderSelect.value = sel.provider;
   els.imageProviderSelect.disabled = true;
   if (els.arkModelInput) els.arkModelInput.disabled = true;
   try {
-    const payload = await requestJson("/api/image-provider-selection", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({provider, arkModel: els.arkModelInput?.value || "account"})});
+    const payload = await requestJson("/api/image-provider-selection", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({provider: sel.provider, arkModel: sel.arkModel})});
     applyImageProviderConfig(payload.image_provider_config);
   } catch (error) {
     els.imageProviderSelect.value = previous;
-    if (els.arkModelInput) els.arkModelInput.value = previousModel;
+    if (els.arkModelInput) els.arkModelInput.value = previous === "openai" ? "openai:gpt-image-2" : previousModel;
     renderImageProviderStatus();
     showError(error);
   } finally { els.imageProviderSelect.disabled = false; if (els.arkModelInput) els.arkModelInput.disabled = false; }
@@ -2549,8 +2572,9 @@ async function exportBatchImagegenJobs() {
           views: selectedOutputViews(),
           useVisualMapping: false,
           engine,
-          provider: selectedImageProvider(),
-          arkModel: els.arkModelInput?.value || DEFAULT_ARK_IMAGE_MODEL,
+          provider: selectedModelSelection().provider,
+          arkModel: selectedModelSelection().arkModel,
+          promptVersion: els.promptVersionSelect?.value || "v6.0",
           arkSize: selectedArkSize(),
           aspectRatio: els.arkAspectRatio?.value || "1:1",
           outputRoot: els.imagegenOutputRoot.value.trim(),
@@ -2601,8 +2625,8 @@ function confirmImagegenSubmission() {
     ["出图场景", compactGenerationList(scenes.map((scene) => scene.display_label || scene.label || scene.name), "个")],
     ["出图角度", views.map((view) => OUTPUT_VIEW_LABELS[view] || view).join("、") || "-"],
     ["预计图片", `共 ${total} 张`],
-    ["模型服务商", imageProviderLabel(selectedImageProvider())],
-    ["生图模型", isOpenAIProvider(selectedImageProvider()) ? "Image2" : (els.arkModelInput?.selectedOptions[0]?.textContent || "原模型")],
+    ["生图模型", selectedModelSelection().label],
+    ["提示词版本", els.promptVersionSelect?.selectedOptions?.[0]?.textContent || "自然真实新版（v6.0）"],
     ["预估费用", isOpenAIProvider(selectedImageProvider()) ? "待确认，以 OpenAI 实际账单为准" : state.referenceUnitPriceCents > 0
       ? `¥${((total * state.referenceUnitPriceCents) / 100).toFixed(2)}（${total} 张 × ¥${(state.referenceUnitPriceCents / 100).toFixed(2)}）`
       : "参考单价待管理员设置"],
@@ -2680,11 +2704,11 @@ function estimatedImagegenCompletion(totalImages) {
 }
 
 async function runArkImagegenBatch(packagePath) {
-  const model = els.arkModelInput?.value || DEFAULT_ARK_IMAGE_MODEL;
+  const sel = selectedModelSelection();
   const payload = await requestJson("/api/ark-imagegen-run", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ packageRef: packagePath, provider: selectedImageProvider(), arkModel: model, size: selectedArkSize(), aspectRatio: els.arkAspectRatio?.value || "1:1" }),
+    body: JSON.stringify({ packageRef: packagePath, provider: sel.provider, arkModel: sel.arkModel, size: selectedArkSize(), aspectRatio: els.arkAspectRatio?.value || "1:1" }),
   });
   applyBillingUpdate(payload.billing);
   renderImagegenBatchStatus(payload.status);
@@ -3980,8 +4004,9 @@ async function regenerateReviewItems() {
       body: JSON.stringify({
         jobIds: selectedJobIds,
         engine,
-        provider: selectedImageProvider(),
-        arkModel: els.arkModelInput?.value || DEFAULT_ARK_IMAGE_MODEL,
+        provider: selectedModelSelection().provider,
+        arkModel: selectedModelSelection().arkModel,
+        promptVersion: els.promptVersionSelect?.value || "v6.0",
         arkSize: selectedArkSize(),
         aspectRatio: els.arkAspectRatio?.value || "1:1",
         outputRoot: els.imagegenOutputRoot?.value || "",

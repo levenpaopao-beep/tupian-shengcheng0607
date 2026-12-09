@@ -56,6 +56,7 @@ from .platform.billing import BillingService
 from .platform.db import apply_schema, open_connection as open_platform_connection
 from .platform.plans import PlanService
 from .platform.reporting import ReportingService
+from .prompt_v6 import normalize_prompt_version, prompt_version_label
 from .scene_presets import ScenePresetStore
 from .scene_access import (
     can_permanently_delete_scene,
@@ -94,6 +95,75 @@ TEMPORARY_FILE_RETENTION_DAYS = 7
 REVIEW_ASSET_EVENTS_FILENAME = "review_asset_events.jsonl"
 CONSUMPTION_SETTINGS_FILENAME = "consumption_settings.json"
 DEFAULT_IMAGE_UNIT_PRICE_CENTS = 22
+OPENAI_IMAGE2_UNIT_PRICE_CENTS = 15
+SEEDREAM_50_UNIT_PRICE_CENTS = 22
+SEEDREAM_55_INPUT_CENTS = 5
+SEEDREAM_55_OUTPUT_TIER1_CENTS = 13  # <= 2.61M px
+SEEDREAM_55_OUTPUT_TIER2_CENTS = 23  # 2.61M < px <= 4.63M (e.g. 2048x2048)
+SEEDREAM_55_OUTPUT_TIER3_CENTS = 52  # > 4.63M px
+
+
+def _model_contract_discount(provider: str = "", model: str = "") -> tuple[float, str]:
+    """Signed Volcengine contract discounts: Seedream 5.5 = 9折 (2026-12-08), Seedream 5.0 = 8折 (2026-11-02), OpenAI = 原价."""
+    norm_provider = str(provider or "").strip().lower()
+    norm_model = str(model or "").strip().lower()
+    if norm_provider in {"openai", "openai_official"} or "gpt-image" in norm_model or "openai" in norm_model:
+        return 1.0, ""
+    if "seedream-5-5" in norm_model or "seedream 5.5" in norm_model or norm_model == "doubao-seedream-5-5-261028":
+        return 0.90, "9折"
+    if "seedream-5-0" in norm_model or "seedream 5.0" in norm_model or norm_model == "doubao-seedream-5-0-260128":
+        return 0.80, "8折"
+    return 1.0, ""
+
+
+def _parse_pixel_count(size_text: object, width: object = None, height: object = None) -> int:
+    try:
+        w, h = int(width or 0), int(height or 0)
+        if w > 0 and h > 0:
+            return w * h
+    except (TypeError, ValueError):
+        pass
+    text = str(size_text or "").strip().lower()
+    if "x" in text:
+        parts = text.split("x", 1)
+        try:
+            w, h = int(parts[0].strip()), int(parts[1].strip())
+            if w > 0 and h > 0:
+                return w * h
+        except (TypeError, ValueError):
+            pass
+    # Default AI Image System output size is 2048x2048 (4,194,304 px)
+    return 2048 * 2048
+
+
+def _estimate_model_unit_price_cents(
+    *,
+    provider: str = "",
+    model: str = "",
+    input_images: int = 1,
+    output_size: object = "",
+    output_width: object = None,
+    output_height: object = None,
+    fallback_cents: int = DEFAULT_IMAGE_UNIT_PRICE_CENTS,
+) -> int:
+    """Estimate per-output-image cost in CNY cents by actual model, output pixel tier, and reference image count."""
+    norm_provider = str(provider or "").strip().lower()
+    norm_model = str(model or "").strip().lower()
+    if norm_provider in {"openai", "openai_official"} or "gpt-image" in norm_model or "openai" in norm_model:
+        return OPENAI_IMAGE2_UNIT_PRICE_CENTS
+    if "seedream-5-5" in norm_model or "seedream 5.5" in norm_model or norm_model == "doubao-seedream-5-5-261028":
+        ref_count = max(int(input_images or 0), 0)
+        px = _parse_pixel_count(output_size, output_width, output_height)
+        if px <= 2_610_000:
+            out_cents = SEEDREAM_55_OUTPUT_TIER1_CENTS
+        elif px <= 4_630_000:
+            out_cents = SEEDREAM_55_OUTPUT_TIER2_CENTS
+        else:
+            out_cents = SEEDREAM_55_OUTPUT_TIER3_CENTS
+        return ref_count * SEEDREAM_55_INPUT_CENTS + out_cents
+    if "seedream-5-0" in norm_model or "seedream 5.0" in norm_model or norm_model == "doubao-seedream-5-0-260128":
+        return SEEDREAM_50_UNIT_PRICE_CENTS
+    return int(fallback_cents or DEFAULT_IMAGE_UNIT_PRICE_CENTS)
 DEFAULT_DAILY_WARNING_CENTS = 30000
 ACCOUNT_DISPLAY_NAMES = {"小琴": "小王"}
 ACCOUNT_ENDPOINTS = {
@@ -517,13 +587,13 @@ def _image_provider(value: object) -> str:
 
 
 SEEDREAM_55_MODEL = "doubao-seedream-5-5-261028"
-ARK_MODEL_CHOICES = {"account": "原模型", SEEDREAM_55_MODEL: "Seedream 5.5"}
+ARK_MODEL_CHOICES = {"account": "豆包-seedream5.0", SEEDREAM_55_MODEL: "豆包-seedream5.5"}
 
 
 def _ark_model_choice(value: object) -> str:
     choice = str(value or "account").strip()
     # Older clients sent this display default while the server used the account endpoint.
-    if choice == "doubao-seedream-5-0-260128":
+    if choice in {"doubao-seedream-5-0-260128", "openai:gpt-image-2"}:
         return "account"
     if choice not in ARK_MODEL_CHOICES:
         raise ValueError("请选择有效的生图模型。")
@@ -534,7 +604,7 @@ def _resolve_generation_model(provider: str, choice: object, account_endpoint: s
     if provider in {"openai", "openai_official"}:
         return DEFAULT_OPENAI_IMAGE_MODEL
     selected = _ark_model_choice(choice)
-    return SEEDREAM_55_MODEL if selected == SEEDREAM_55_MODEL else (account_endpoint or "doubao-seedream-5-0-260128")
+    return SEEDREAM_55_MODEL if selected == SEEDREAM_55_MODEL else "doubao-seedream-5-0-260128"
 
 
 def _account_image_key_row(state: WebAppState, user_id: int, provider: str) -> dict | None:
@@ -558,6 +628,8 @@ def _account_image_provider_config(state: WebAppState, user: Mapping[str, object
             providers[provider]["base_url"] = DEFAULT_OPENAI_BASE_URL if provider == "openai_official" else normalize_openai_base_url(str((row or {}).get("base_url") or DEFAULT_OPENAI_BASE_URL))
     preferences = _load_account_web_ui_preferences(state.config, user)
     selected = preferences.get("image_provider", "ark")
+    if selected == "openai_official":
+        selected = "openai"
     selected_model = preferences.get("image_model", "account")
     return {"selected_provider": selected if selected in providers else "ark", "providers": providers,
             "selected_model": selected_model if selected_model in ARK_MODEL_CHOICES else "account",
@@ -1044,13 +1116,14 @@ def _imagegen_task_display_id(record: Mapping[str, object]) -> str:
     return str(90000 + digest % 10000)
 
 
-def _generation_fingerprints(package_path: Path) -> set[tuple[str, str, str, str]]:
+def _generation_fingerprints(package_path: Path) -> set[tuple[str, str, str, str, str]]:
     return {
         (
             str(row.get("product_name", "")).strip(),
             str(row.get("model_breed", "")).strip(),
             str(row.get("scene_id", "")).strip(),
             str(row.get("view", "")).strip(),
+            prompt_version_label(row.get("prompt_version")),
         )
         for row in _read_jsonl(package_path)
         if str(row.get("product_name", "")).strip()
@@ -1131,12 +1204,14 @@ def _write_imagegen_task_record(
     provider_endpoint_id: str = "",
     provider: str = "ark",
     provider_base_url: str = "",
+    prompt_version: str = "",
 ) -> dict:
     record = {
         "task_id": task_id,
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "engine": engine,
         "generation_model": generation_model or _generation_model_label({"engine": engine}),
+        "prompt_version": prompt_version_label(prompt_version),
         "package_path": str(package_path),
         "selected_products": selected_products,
         "model": model,
@@ -1736,10 +1811,14 @@ def _provider_cost_dashboard(
     start_date: datetime.date | None,
     end_date: datetime.date | None,
     visible_user_ids: set[int] | None = None,
-    provider: str = "ark",
+    provider: str = "all",
 ) -> dict:
-    provider = _image_provider(provider)
-    records = [record for record in records if record.get("provider", "ark") == provider]
+    raw_provider = str(provider or "all").strip().lower()
+    if raw_provider == "all":
+        selected_provider = "all"
+    else:
+        selected_provider = _image_provider(raw_provider)
+        records = [record for record in records if record.get("provider", "ark") == selected_provider]
     settings = _consumption_settings(state)
     people: dict[int, dict] = {}
     daily: dict[str, dict] = {}
@@ -1752,6 +1831,9 @@ def _provider_cost_dashboard(
         "confirmed_cents": 0,
         "risk_cents": 0,
         "historical_cents": 0,
+        "discounted_confirmed_cents": 0,
+        "discounted_risk_cents": 0,
+        "discounted_historical_cents": 0,
     }
 
     store = _platform_store(state)
@@ -1793,11 +1875,22 @@ def _provider_cost_dashboard(
         request_date = created_at[:10]
         if not _date_in_range(request_date, start_date, end_date):
             continue
+        rec_provider = str(record.get("provider") or "ark")
+        rec_provider_label = "OpenAI 官方" if rec_provider == "openai_official" else "OpenAI" if rec_provider == "openai" else "豆包"
         user_id = _imagegen_task_billing_user_id(record)
         if user_id is None:
-            continue
-        username = _display_account_name(record.get("account_username") or _platform_username_for_user_id(state, user_id) or f"#{user_id}")
+            user_id = 0
+            username = "未归属"
+        else:
+            username = _display_account_name(record.get("account_username") or _platform_username_for_user_id(state, user_id) or f"#{user_id}")
         unit_price = int((record.get("billing") or {}).get("unit_price_cents") or DEFAULT_IMAGE_UNIT_PRICE_CENTS)
+        record_model = str(record.get("generation_model", "AI 生图"))
+        record_unit_price = _estimate_model_unit_price_cents(
+            provider=rec_provider,
+            model=record_model,
+            input_images=3 if ("5-5" in record_model or "5.5" in record_model) else 1,
+            fallback_cents=unit_price,
+        )
         warning_line = int(settings["daily_warning_cents"].get(str(user_id), DEFAULT_DAILY_WARNING_CENTS))
         person = people.setdefault(
             user_id,
@@ -1810,6 +1903,9 @@ def _provider_cost_dashboard(
                 "confirmed_cents": 0,
                 "risk_cents": 0,
                 "historical_cents": 0,
+                "discounted_confirmed_cents": 0,
+                "discounted_risk_cents": 0,
+                "discounted_historical_cents": 0,
                 "daily_warning_cents": warning_line,
                 "warning_triggered": False,
             },
@@ -1821,10 +1917,13 @@ def _provider_cost_dashboard(
         if not has_provider_ledger:
             status = record.get("status") if isinstance(record.get("status"), dict) else {}
             historical_images = max(int(status.get("output_exists") or 0), int(status.get("imported") or 0))
-            historical_cents = historical_images * unit_price
+            historical_cents = historical_images * record_unit_price
+            rec_disc, rec_disc_label = _model_contract_discount(rec_provider, record_model)
+            discounted_historical_cents = int(round(historical_cents * rec_disc))
             for target in (totals, person):
                 target["historical_images"] += historical_images
                 target["historical_cents"] += historical_cents
+                target["discounted_historical_cents"] += discounted_historical_cents
             day["historical_cents"] += historical_cents
             if historical_images:
                 calls.append(
@@ -1836,15 +1935,22 @@ def _provider_cost_dashboard(
                         "user_id": user_id,
                         "username": username,
                         "product_name": "、".join(str(item) for item in record.get("selected_products", [])[:2]),
-                        "model": str(record.get("generation_model", "AI 生图")),
+                        "provider": rec_provider,
+                        "provider_label": rec_provider_label,
+                        "model": record_model,
                         "endpoint_id": "历史未记录",
-                        "unit_price_cents": unit_price,
+                        "unit_price_cents": record_unit_price,
+                        "discount_label": rec_disc_label,
+                        "input_images": 0,
                         "confirmed_images": 0,
                         "risk_images": 0,
                         "historical_images": historical_images,
                         "confirmed_cents": 0,
                         "risk_cents": 0,
                         "historical_cents": historical_cents,
+                        "discounted_confirmed_cents": 0,
+                        "discounted_risk_cents": 0,
+                        "discounted_historical_cents": discounted_historical_cents,
                         "status": "historical",
                         "status_label": "历史估算",
                     }
@@ -1857,15 +1963,35 @@ def _provider_cost_dashboard(
             billing = row.get("provider_billing") if isinstance(row.get("provider_billing"), dict) else None
             if billing is None:
                 continue
+            row_model = str(billing.get("model") or record_model)
+            row_provider = str(billing.get("provider") or rec_provider)
+            row_provider_label = "OpenAI 官方" if row_provider == "openai_official" else "OpenAI" if row_provider == "openai" else "豆包"
+            row_refs = row.get("reference_images") if isinstance(row.get("reference_images"), list) else []
+            inferred_inputs = len([item for item in row_refs if isinstance(item, dict) and str(item.get("path", "")).strip()])
+            row_input_images = int(billing.get("input_images") if billing.get("input_images") is not None else (inferred_inputs or 1))
+            row_unit_price = _estimate_model_unit_price_cents(
+                provider=row_provider,
+                model=row_model,
+                input_images=row_input_images,
+                output_size=billing.get("output_size") or row.get("size") or "",
+                output_width=row.get("output_width"),
+                output_height=row.get("output_height"),
+                fallback_cents=unit_price,
+            )
             confirmed_images = max(int(billing.get("confirmed_images") or 0), 0)
             risk_images = max(int(billing.get("risk_images") or 0), 0)
-            confirmed_cents = confirmed_images * unit_price
-            risk_cents = risk_images * unit_price
+            confirmed_cents = confirmed_images * row_unit_price
+            risk_cents = risk_images * row_unit_price
+            row_disc, row_disc_label = _model_contract_discount(row_provider, row_model)
+            discounted_confirmed_cents = int(round(confirmed_cents * row_disc))
+            discounted_risk_cents = int(round(risk_cents * row_disc))
             for target in (totals, person):
                 target["confirmed_images"] += confirmed_images
                 target["risk_images"] += risk_images
                 target["confirmed_cents"] += confirmed_cents
                 target["risk_cents"] += risk_cents
+                target["discounted_confirmed_cents"] += discounted_confirmed_cents
+                target["discounted_risk_cents"] += discounted_risk_cents
             day["confirmed_cents"] += confirmed_cents
             day["risk_cents"] += risk_cents
             task_risk_cents += risk_cents
@@ -1881,15 +2007,22 @@ def _provider_cost_dashboard(
                     "user_id": user_id,
                     "username": username,
                     "product_name": str(row.get("product_name") or ""),
-                    "model": str(record.get("generation_model", "AI 生图")),
+                    "provider": row_provider,
+                    "provider_label": row_provider_label,
+                    "model": row_model,
                     "endpoint_id": str(record.get("provider_endpoint_id") or _account_ark_endpoint_id(state, {"id": user_id, "username": _platform_username_for_user_id(state, user_id)})),
-                    "unit_price_cents": unit_price,
+                    "unit_price_cents": row_unit_price,
+                    "discount_label": row_disc_label,
+                    "input_images": row_input_images,
                     "confirmed_images": confirmed_images,
                     "risk_images": risk_images,
                     "historical_images": 0,
                     "confirmed_cents": confirmed_cents,
                     "risk_cents": risk_cents,
                     "historical_cents": 0,
+                    "discounted_confirmed_cents": discounted_confirmed_cents,
+                    "discounted_risk_cents": discounted_risk_cents,
+                    "discounted_historical_cents": 0,
                     "status": status,
                     "status_label": "待确认" if status == "uncertain" else "正常返回" if status == "confirmed" else "明确失败",
                     "error": str(billing.get("error", "")),
@@ -1914,33 +2047,45 @@ def _provider_cost_dashboard(
     for person in people.values():
         maximum = int(person["confirmed_cents"]) + int(person["risk_cents"]) + int(person["historical_cents"])
         person["maximum_cents"] = maximum
+        person["discounted_maximum_cents"] = (
+            int(person["discounted_confirmed_cents"])
+            + int(person["discounted_risk_cents"])
+            + int(person["discounted_historical_cents"])
+        )
         warning_line = int(person["daily_warning_cents"])
         person["warning_percent"] = round(maximum / warning_line * 100, 1) if warning_line else 0
         person["warning_triggered"] = maximum >= warning_line
     totals["maximum_cents"] = totals["confirmed_cents"] + totals["risk_cents"] + totals["historical_cents"]
+    totals["discounted_maximum_cents"] = (
+        totals["discounted_confirmed_cents"]
+        + totals["discounted_risk_cents"]
+        + totals["discounted_historical_cents"]
+    )
     calls.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
     risk_tasks.sort(key=lambda item: str(item.get("created_at", "")), reverse=True)
     for call in calls:
-        call["provider"] = provider
-        call["provider_label"] = "OpenAI 官方" if provider == "openai_official" else "OpenAI" if provider == "openai" else "豆包"
-    if provider in {"openai", "openai_official"}:
-        # API usage is recorded per call. No unverified USD/CNY rate or Seedream
-        # per-image price is substituted for an OpenAI bill.
-        for row in [totals, *people.values(), *daily.values(), *calls, *risk_tasks]:
-            for key in list(row):
-                if key.endswith("_cents"):
-                    row[key] = None
-            if "warning_triggered" in row:
-                row["warning_triggered"] = False
+        if not call.get("provider"):
+            call["provider"] = "ark" if selected_provider == "all" else selected_provider
+            call["provider_label"] = "OpenAI 官方" if call["provider"] == "openai_official" else "OpenAI" if call["provider"] == "openai" else "豆包"
+    provider_label = (
+        "全部服务商"
+        if selected_provider == "all"
+        else "OpenAI 官方" if selected_provider == "openai_official" else "OpenAI" if selected_provider == "openai" else "豆包"
+    )
+    billing_note = (
+        "按 OpenAI Image 2 实测单价（¥0.15/张，无协议折扣）实时估算，最终以服务商账单为准。"
+        if selected_provider in {"openai", "openai_official"}
+        else "按各模型实时估算（展示折前消耗与预计合同折后实耗：Seedream 5.5 享9折、Seedream 5.0 享8折、OpenAI Image 2 ¥0.15/张），最终以服务商账单为准。"
+    )
     return {
-        "provider": provider,
-        "provider_label": "OpenAI 官方" if provider == "openai_official" else "OpenAI" if provider == "openai" else "豆包",
+        "provider": selected_provider,
+        "provider_label": provider_label,
         "totals": totals,
         "people": sorted(people.values(), key=lambda item: int(item["maximum_cents"] or 0), reverse=True),
         "daily": sorted(daily.values(), key=lambda item: str(item["date"])),
         "risk_tasks": risk_tasks,
         "calls": calls[:200],
-        "billing_note": "OpenAI 费用待账单核对" if provider in {"openai", "openai_official"} else "系统预估，以豆包实际账单为准",
+        "billing_note": billing_note,
     }
 
 
@@ -4624,8 +4769,9 @@ def _make_handler(state: WebAppState):
                 query = parse_qs(parsed.query)
                 start_date = _parse_date_filter(str(query.get("startDate", [""])[0]))
                 end_date = _parse_date_filter(str(query.get("endDate", [""])[0]))
+                raw_provider = str(query.get("provider", ["all"])[0]).strip().lower()
                 try:
-                    provider = _image_provider(query.get("provider", ["ark"])[0])
+                    provider = "all" if raw_provider in {"", "all"} else _image_provider(raw_provider)
                 except ValueError as exc:
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
@@ -5728,7 +5874,15 @@ def _make_handler(state: WebAppState):
                 _rollback_platform_store(store)
                 self._send_json({"ok": False, "error": "INVALID_IMAGE_COUNT"}, HTTPStatus.BAD_REQUEST)
                 return {"reserved": False, "response_sent": True}
-            unit_price_cents = 0 if self._generation_provider(payload) in {"openai", "openai_official"} else (BillingService(store).current_price_for_user(user_id) or DEFAULT_IMAGE_UNIT_PRICE_CENTS)
+            gen_provider = self._generation_provider(payload)
+            gen_model = _resolve_generation_model(gen_provider, str(payload.get("arkModel") or ""), _account_ark_endpoint_id(state, user))
+            fallback_price = BillingService(store).current_price_for_user(user_id) or DEFAULT_IMAGE_UNIT_PRICE_CENTS
+            unit_price_cents = _estimate_model_unit_price_cents(
+                provider=gen_provider,
+                model=gen_model,
+                input_images=2 if "5-5" in str(gen_model) else 1,
+                fallback_cents=fallback_price,
+            )
             required_amount_cents = unit_price_cents * estimated_image_count
             if require_ark_key and not self._generation_api_key(self._generation_provider(payload), user):
                 _rollback_platform_store(store)
@@ -6726,6 +6880,7 @@ def _make_handler(state: WebAppState):
             provider_model = self._generation_model(payload, provider)
             ark_size = str(payload.get("arkSize", "")).strip() or "2048x2048"
             aspect_ratio = str(payload.get("aspectRatio", "")).strip() or ""
+            prompt_version = normalize_prompt_version(payload.get("promptVersion") or "v6.0")
             billing_precheck = self._precheck_generation_billing(payload, product_root=batch_root, require_ark_key=True)
             if billing_precheck is not None and billing_precheck.get("response_sent"):
                 return
@@ -6760,6 +6915,7 @@ def _make_handler(state: WebAppState):
                     output_size=ark_size,
                     aspect_ratio=aspect_ratio,
                     views=views,
+                    prompt_version=prompt_version,
                 )
                 batch_limit = _max_images_per_batch()
                 batch_rows = _read_jsonl(package_path)
@@ -6817,6 +6973,7 @@ def _make_handler(state: WebAppState):
                         status=status,
                         billing_metadata=reservation,
                         provider_endpoint_id=provider_model,
+                        prompt_version=prompt_version,
                     )
                     ark_run = None
                     ark_run = _start_ark_imagegen_background(
@@ -7442,6 +7599,7 @@ def _make_handler(state: WebAppState):
             provider_connection = self._generation_connection(provider)
             ark_size = str(payload.get("arkSize", "")).strip() or "2048x2048"
             aspect_ratio = str(payload.get("aspectRatio", "")).strip() or ""
+            prompt_version = normalize_prompt_version(payload.get("promptVersion") or "v6.0")
             output_root_text = str(payload.get("outputRoot", "")).strip()
             output_root = Path(output_root_text).expanduser() if output_root_text else None
             if self._reject_forbidden_output_root(output_root):
@@ -7478,6 +7636,7 @@ def _make_handler(state: WebAppState):
                     output_size=ark_size,
                     aspect_ratio=aspect_ratio,
                     review_payload=review_payload,
+                    prompt_version=prompt_version,
                 )
                 batch_limit = _max_images_per_batch()
                 rows = _read_jsonl(package_path)
@@ -7535,6 +7694,7 @@ def _make_handler(state: WebAppState):
                         output_root=output_root,
                         status=status,
                         billing_metadata=reservation,
+                        prompt_version=prompt_version,
                     )
                     run_state = _start_ark_imagegen_background(state, package_path, model=task["generation_model"], provider=provider, api_key=provider_connection["api_key"], endpoint=provider_connection["endpoint"], size=ark_size)
             except Exception as exc:  # noqa: BLE001

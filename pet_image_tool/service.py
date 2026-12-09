@@ -43,6 +43,14 @@ from .models import (
 from .planner import JobPlanner
 from .prepare import PreparedInputBundle, prepare_product_folder
 from .product_catalog import ProductCatalog
+from .prompt_v6 import (
+    IMAGEGEN_PROMPT_VERSION_V6,
+    PROMPT_VERSION_V6_KEY,
+    append_series_scale_anchor,
+    build_v6_prompt,
+    is_v6_prompt_version,
+    normalize_prompt_version,
+)
 from .rule_loader import RuleLoader
 from .run_manager import RunManager
 from .model_presets import (
@@ -73,7 +81,7 @@ OUTPUT_IMAGE_SIZE_TEXT = f"{OUTPUT_IMAGE_WIDTH}x{OUTPUT_IMAGE_HEIGHT}px"
 IMAGEGEN_PROMPT_VERSION = "worn-pose-fur-boundary-v5.1.5-20261009"
 SIDE_PROPORTION_REQUIRED_BACK_MODELS = {"长毛腊肠"}
 OUTPUT_COMPOSITION_POLICY = (
-    "1:1 square ecommerce image, 2048x2048px, dressed dog centered in the middle area, "
+    "1:1 square high-resolution ecommerce image, dressed dog centered in the middle area, "
     "with natural in-scene breathing room on top, bottom, left and right, subject not filling the frame, "
     "crop-friendly composition, JPG output format, no watermark, no AI-generated label, no added border or frame"
 )
@@ -1031,6 +1039,7 @@ class PipelineService:
         output_size: str | None = None,
         aspect_ratio: str | None = None,
         views: list[str] | None = None,
+        prompt_version: str | None = None,
     ) -> Path:
         package_items: list[tuple[object, Path]] = []
         selected = {name for name in selected_products or [] if name}
@@ -1053,7 +1062,13 @@ class PipelineService:
             if max_jobs is not None and len(package_items) >= max_jobs:
                 break
         output_path = output_path or (config.log_root / "imagegen_batch_jobs.jsonl")
-        return self._write_imagegen_job_package_items(package_items, output_path, output_size=output_size, aspect_ratio=aspect_ratio)
+        return self._write_imagegen_job_package_items(
+            package_items,
+            output_path,
+            output_size=output_size,
+            aspect_ratio=aspect_ratio,
+            prompt_version=prompt_version,
+        )
 
     def export_review_regeneration_imagegen_package(
         self,
@@ -1065,6 +1080,7 @@ class PipelineService:
         output_size: str | None = None,
         aspect_ratio: str | None = None,
         review_payload: dict | None = None,
+        prompt_version: str | None = None,
     ) -> Path:
         payload = review_payload or json.loads((config.log_root / "review_manifest.json").read_text(encoding="utf-8"))
         requested_items = self._select_review_regeneration_items(
@@ -1103,7 +1119,13 @@ class PipelineService:
                     rerun_job = replace(job, output_path=self._review_regeneration_output_path(job.output_path, output_path))
                     package_items.append((rerun_job, input_root, item))
                     break
-        return self._write_imagegen_job_package_items(package_items, output_path, output_size=output_size, aspect_ratio=aspect_ratio)
+        return self._write_imagegen_job_package_items(
+            package_items,
+            output_path,
+            output_size=output_size,
+            aspect_ratio=aspect_ratio,
+            prompt_version=prompt_version,
+        )
 
     def generate_ark_images_from_package(
         self,
@@ -1150,6 +1172,24 @@ class PipelineService:
             temporary.write_text("\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + ("\n" if rows else ""), encoding="utf-8")
             temporary.replace(package_path)
 
+        def _series_anchor_key(row: dict) -> tuple[str, str, str]:
+            return (
+                str(row.get("product_name", "")).strip(),
+                str(row.get("model_label") or row.get("model_id") or row.get("model_breed") or "").strip(),
+                str(row.get("scene_id", "")).strip(),
+            )
+
+        series_anchor_rows: dict[tuple[str, str, str], dict] = {}
+        series_groups: dict[tuple[str, str, str], list[dict]] = {}
+        for row in rows:
+            if is_v6_prompt_version(row.get("prompt_version")):
+                series_groups.setdefault(_series_anchor_key(row), []).append(row)
+        for key, group_rows in series_groups.items():
+            if len(group_rows) < 2:
+                continue
+            anchor = next((r for r in group_rows if str(r.get("view", "")).strip().lower() == "front"), group_rows[0])
+            series_anchor_rows[key] = anchor
+
         def process_row(row):
             nonlocal generated, skipped_existing, cancelled, confirmed_images, risk_images
             if should_cancel and should_cancel():
@@ -1165,11 +1205,21 @@ class PipelineService:
                 with persist_lock:
                     skipped_existing += 1
                 return
-            references = [
-                Path(str(item.get("path", ""))).expanduser()
-                for item in row.get("reference_images", [])
-                if str(item.get("path", "")).strip()
-            ]
+            ref_items = [item for item in row.get("reference_images", []) if str(item.get("path", "")).strip()]
+            references = [Path(str(item.get("path", ""))).expanduser() for item in ref_items]
+            garment_image_index = next(
+                (idx for idx, item in enumerate(ref_items, start=1) if str(item.get("role", "")).strip() == "current_worn_reference"),
+                2,
+            )
+            anchor_ref_path: Path | None = None
+            anchor_view = "front"
+            if is_v6_prompt_version(row.get("prompt_version")):
+                anchor_row = series_anchor_rows.get(_series_anchor_key(row))
+                if anchor_row is not None and anchor_row is not row:
+                    candidate = Path(str(anchor_row.get("output_path", ""))).expanduser()
+                    if candidate.is_file() and candidate not in references:
+                        anchor_ref_path = candidate
+                        anchor_view = str(anchor_row.get("view", "") or "front").strip().lower()
             missing_references = [str(path) for path in references if not path.exists()]
             if missing_references:
                 with persist_lock:
@@ -1192,15 +1242,28 @@ class PipelineService:
                     )
                 return
             try:
-                row_size = self._ark_size_for_package_row(row, size)
+                row_size = self._ark_size_for_package_row(row, size, model=ark_config.model)
                 row_config = replace(ark_config, size=row_size)
                 row_config_error = validate_ark_image_config(row_config)
                 if row_config_error:
                     raise ValueError(row_config_error)
                 generate_image = generate_openai_image if provider in {"openai", "openai_official"} else generate_ark_image
+                row_prompt = str(row.get("prompt", ""))
+                if anchor_ref_path is not None:
+                    references = [*references, anchor_ref_path]
+                    row_prompt = append_series_scale_anchor(
+                        row_prompt,
+                        anchor_image_index=len(references),
+                        anchor_view=anchor_view,
+                        garment_image_index=garment_image_index,
+                        target_view=str(row.get("view", "") or ""),
+                    )
+                    row["series_scale_anchor"] = str(anchor_ref_path)
+                if row_size and row_size != "2048x2048":
+                    row_prompt = row_prompt.replace("2048x2048px", f"{row_size}px").replace("2048x2048", row_size)
                 result = generate_image(
                     row_config,
-                    prompt=str(row.get("prompt", "")),
+                    prompt=row_prompt,
                     reference_images=references,
                     output_path=output_path,
                 )
@@ -1208,6 +1271,9 @@ class PipelineService:
                     result_generated_images = max(int(getattr(result, "generated_images", 1)), 1)
                     row["provider_billing"] = {
                         "provider": provider,
+                        "model": str(getattr(row_config, "model", "")),
+                        "input_images": len(references),
+                        "output_size": str(row_size),
                         "status": "confirmed",
                         "request_id": str(getattr(result, "request_id", "")),
                         "confirmed_images": result_generated_images,
@@ -1225,6 +1291,8 @@ class PipelineService:
                     risk_count = 1 if exc.uncertain_charge else 0
                     row["provider_billing"] = {
                         "provider": provider,
+                        "model": str(getattr(ark_config, "model", "")),
+                        "input_images": len(references),
                         "status": "uncertain" if exc.uncertain_charge else "confirmed_no_charge",
                         "request_id": exc.request_id,
                         "http_status": exc.status_code,
@@ -1246,6 +1314,8 @@ class PipelineService:
                 with persist_lock:
                     row["provider_billing"] = {
                         "provider": provider,
+                        "model": str(getattr(ark_config, "model", "")),
+                        "input_images": len(references),
                         "status": "uncertain",
                         "request_id": "",
                         "confirmed_images": 0,
@@ -1276,33 +1346,57 @@ class PipelineService:
             finally:
                 gate.release()
 
-        if provider in {"openai", "openai_official"}:
-            # Only six pending workers per batch; all batches share the account gate.
-            with ThreadPoolExecutor(max_workers=6, thread_name_prefix="openai-image") as pool:
-                iterator = iter(rows)
-                pending = set()
-                exhausted = False
-                while pending or not exhausted:
+        def _run_batch_rows(batch_rows: list[dict]) -> None:
+            nonlocal cancelled
+            if not batch_rows:
+                return
+            if provider in {"openai", "openai_official"}:
+                # Only six pending workers per batch; all batches share the account gate.
+                with ThreadPoolExecutor(max_workers=6, thread_name_prefix="openai-image") as pool:
+                    iterator = iter(batch_rows)
+                    pending = set()
+                    exhausted = False
+                    while pending or not exhausted:
+                        if should_cancel and should_cancel():
+                            cancelled = True
+                            exhausted = True
+                        while not exhausted and len(pending) < 6:
+                            try:
+                                row = next(iterator)
+                            except StopIteration:
+                                exhausted = True
+                                break
+                            pending.add(pool.submit(run_row, row))
+                        if pending:
+                            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+                            for future in done:
+                                future.result()
+            else:
+                for row in batch_rows:
                     if should_cancel and should_cancel():
                         cancelled = True
-                        exhausted = True
-                    while not exhausted and len(pending) < 6:
-                        try:
-                            row = next(iterator)
-                        except StopIteration:
-                            exhausted = True
-                            break
-                        pending.add(pool.submit(run_row, row))
-                    if pending:
-                        done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                        for future in done:
-                            future.result()
+                        break
+                    run_row(row)
+
+        if series_anchor_rows:
+            anchor_id_set = {id(anchor) for anchor in series_anchor_rows.values()}
+            phase1_rows = [
+                row for row in rows
+                if (not is_v6_prompt_version(row.get("prompt_version")))
+                or (_series_anchor_key(row) not in series_anchor_rows)
+                or (id(row) in anchor_id_set)
+            ]
+            phase2_rows = [
+                row for row in rows
+                if is_v6_prompt_version(row.get("prompt_version"))
+                and (_series_anchor_key(row) in series_anchor_rows)
+                and (id(row) not in anchor_id_set)
+            ]
+            _run_batch_rows(phase1_rows)
+            if not cancelled and not (should_cancel and should_cancel()):
+                _run_batch_rows(phase2_rows)
         else:
-            for row in rows:
-                if should_cancel and should_cancel():
-                    cancelled = True
-                    break
-                run_row(row)
+            _run_batch_rows(rows)
         return {
             "package_path": str(package_path),
             "total": len(rows),
@@ -1326,13 +1420,38 @@ class PipelineService:
             index += 1
         return candidate
 
-    @staticmethod
-    def _ark_size_for_package_row(row: dict, fallback_size: str) -> str:
+    SEEDREAM_55_ECONOMY_SIZES: dict[str, str] = {
+        "1:1": "1600x1600",
+        "3:4": "1392x1856",
+        "4:3": "1856x1392",
+        "9:16": "1200x2144",
+        "16:9": "2144x1200",
+    }
+
+    @classmethod
+    def _ark_size_for_package_row(cls, row: dict, fallback_size: str, *, model: str = "") -> str:
         width = row.get("output_width")
         height = row.get("output_height")
-        if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0:
-            return f"{width}x{height}"
-        return str(fallback_size or DEFAULT_ARK_IMAGE_SIZE)
+        base_size = (
+            f"{width}x{height}"
+            if isinstance(width, int) and isinstance(height, int) and width > 0 and height > 0
+            else str(fallback_size or DEFAULT_ARK_IMAGE_SIZE)
+        )
+        if str(model or "").strip().lower() == "doubao-seedream-5-5-261028":
+            ratio = str(row.get("output_aspect_ratio") or "").strip()
+            if ratio in cls.SEEDREAM_55_ECONOMY_SIZES:
+                return cls.SEEDREAM_55_ECONOMY_SIZES[ratio]
+            if base_size == "2048x2048":
+                return "1600x1600"
+            if base_size == "1728x2304":
+                return "1392x1856"
+            if base_size == "2304x1728":
+                return "1856x1392"
+            if base_size == "1536x2736":
+                return "1200x2144"
+            if base_size == "2736x1536":
+                return "2144x1200"
+        return base_size
 
     @staticmethod
     def _write_imagegen_package_rows(package_path: Path, rows: list[dict]) -> None:
@@ -1491,12 +1610,14 @@ class PipelineService:
         output_path: Path,
         output_size: str | None = None,
         aspect_ratio: str | None = None,
+        prompt_version: str | None = None,
     ) -> Path:
         return self._write_imagegen_job_package_items(
             [(job, input_root) for job in jobs],
             output_path,
             output_size=output_size,
             aspect_ratio=aspect_ratio,
+            prompt_version=prompt_version,
         )
 
     def _write_imagegen_job_package_items(
@@ -1505,6 +1626,7 @@ class PipelineService:
         output_path: Path,
         output_size: str | None = None,
         aspect_ratio: str | None = None,
+        prompt_version: str | None = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_spec = self._image_output_spec(output_size=output_size, aspect_ratio=aspect_ratio)
@@ -1514,7 +1636,13 @@ class PipelineService:
             review_item = rest[0] if rest else None
             lines.append(
                 json.dumps(
-                    self._imagegen_job_package_item(job, input_root, review_item=review_item, output_spec=output_spec),
+                    self._imagegen_job_package_item(
+                        job,
+                        input_root,
+                        review_item=review_item,
+                        output_spec=output_spec,
+                        prompt_version=prompt_version,
+                    ),
                     ensure_ascii=False,
                 )
             )
@@ -1740,8 +1868,11 @@ class PipelineService:
         input_root: Path,
         review_item: dict | None = None,
         output_spec: dict | None = None,
+        prompt_version: str | None = None,
     ) -> dict:
         output_spec = output_spec or cls._image_output_spec()
+        selected_prompt_version = normalize_prompt_version(prompt_version)
+        use_v6 = selected_prompt_version == PROMPT_VERSION_V6_KEY
         product_anchor_view = cls._product_anchor_view_for_model_view(job.view)
         material_profile = cls._infer_material_profile(job, input_root)
         correction_prompt = cls._review_correction_prompt(review_item or {})
@@ -1764,10 +1895,28 @@ class PipelineService:
                 {"role": "scene_background", "path": str(job.locked_params.get("scene_background", ""))},
             ]
         )
+        legacy_prompt_text = cls._imagegen_prompt(
+            job,
+            reference_images,
+            correction_prompt=correction_prompt,
+            output_spec=output_spec,
+            material_profile=material_profile,
+        )
+        prompt_text = (
+            build_v6_prompt(
+                job,
+                reference_images,
+                correction_prompt=correction_prompt,
+                output_spec=output_spec,
+                legacy_prompt=legacy_prompt_text,
+            )
+            if use_v6
+            else legacy_prompt_text
+        )
         return {
             "job_id": job.job_id,
             "generation_engine": "imagegen",
-            "prompt_version": IMAGEGEN_PROMPT_VERSION,
+            "prompt_version": IMAGEGEN_PROMPT_VERSION_V6 if use_v6 else IMAGEGEN_PROMPT_VERSION,
             "output_width": output_spec["width"],
             "output_height": output_spec["height"],
             "output_aspect_ratio": output_spec["aspect_ratio"],
@@ -1798,13 +1947,7 @@ class PipelineService:
             "garment_lock": "structure_fit_and_surface",
             "material_prompt": material_profile["material_prompt"],
             "material_negative_prompt": material_profile["material_negative_prompt"],
-            "prompt": cls._imagegen_prompt(
-                job,
-                reference_images,
-                correction_prompt=correction_prompt,
-                output_spec=output_spec,
-                material_profile=material_profile,
-            ),
+            "prompt": prompt_text,
             "negative_prompt": str(job.locked_params.get("prompt_negative", "")),
             "reference_images": reference_images,
             "reference_roles": [item["role"] for item in reference_images],

@@ -5,7 +5,7 @@
   if (!root) return;
   root.classList.add('review-first');
   const create = (tag, className, html = '') => { const node = document.createElement(tag); node.className = className; node.innerHTML = html; return node; };
-  const viewNames = { review: '出图审核', tasks: '今日任务', products: '商品原图' };
+  const viewNames = { products: '商品原图', tasks: '今日任务', review: '出图审核' };
   const layout = { view: 'review', draft: null, picker: null, saving: false, returnFocus: null };
   const topbar = q('.topbar', root);
   q('.brand-lockup h1', topbar).textContent = 'PETCIRCLE 智能生图';
@@ -96,11 +96,13 @@
     const count = selected * models.length * scenes.length * views.length;
     const modelLabel = models.length ? models.map(item => item.label || item.name || modelSelectionKey(item)).join('、') : '未选模特';
     const sceneLabel = scenes.length ? scenes.map(item => item.label || item.name).join('、') : '未选场景';
-    const engine = isOpenAIProvider(selectedImageProvider()) ? imageProviderLabel(selectedImageProvider()) : (els.arkModelInput.selectedOptions[0]?.textContent || '原模型');
+    const engine = selectedModelSelection().label;
+    const promptVer = els.promptVersionSelect?.value === 'v5.1.5' ? 'Prompt v5.1.5' : 'Prompt v6.0';
     q('.command-selection').innerHTML = [
       ['models', modelLabel, '点击选择模特'],
       ['scenes', sceneLabel, '点击选择场景'],
       ['settings', engine, '点击修改生图模型与设置'],
+      ['settings', promptVer, '点击切换提示词版本'],
       ['settings', els.arkAspectRatio.value, '点击修改出图比例'],
       ['settings', views.map(view => OUTPUT_VIEW_LABELS[view]).join(' · ') || '未选角度', '点击修改出图角度'],
     ].map(([action, text, hint]) => `<button type="button" class="command-chip" data-command-action="${action}" title="${escapeHtml(`${hint}：${text}`)}">${escapeHtml(text)}</button>`).join('');
@@ -113,10 +115,10 @@
     generateButton.textContent = count ? `开始出图（${count} 张）` : '开始出图';
     ratioSection.querySelectorAll('[data-ratio]').forEach(button=>{const active=button.dataset.ratio===els.arkAspectRatio.value;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
   }
-  function snapshot() { return { models: new Set(state.selectedModels), scenes: new Set(state.selectedScenes), provider: selectedImageProvider(), model: els.arkModelInput.value, ratio: els.arkAspectRatio.value, views: selectedOutputViews() }; }
+  function snapshot() { return { models: new Set(state.selectedModels), scenes: new Set(state.selectedScenes), provider: selectedImageProvider(), model: els.arkModelInput.value, promptVersion: els.promptVersionSelect?.value || 'v6.0', ratio: els.arkAspectRatio.value, views: selectedOutputViews() }; }
   function restore(saved) {
     state.selectedModels = new Set(saved.models); state.selectedScenes = new Set(saved.scenes);
-    els.imageProviderSelect.value = saved.provider; els.arkModelInput.value = saved.model; els.arkAspectRatio.value = saved.ratio;
+    els.imageProviderSelect.value = saved.provider; els.arkModelInput.value = saved.model; if (els.promptVersionSelect) els.promptVersionSelect.value = saved.promptVersion || 'v6.0'; els.arkAspectRatio.value = saved.ratio;
     els.outputViewInputs.forEach(input => { input.checked = saved.views.includes(input.value); }); state.selectedViews = new Set(saved.views);
     renderImageProviderStatus(); renderModels(); renderScenes(); renderProductionMetrics(); renderProductionReadiness(); refreshCompact();
   }
@@ -149,9 +151,9 @@
     const complete = q('#completeGenerationSettings'); complete.disabled = true; complete.textContent = '正在保存…';
     settings.querySelectorAll('[data-settings-cancel]').forEach(button => { button.disabled = true; });
     try {
-      const provider = selectedImageProvider(), model = els.arkModelInput.value;
-      if (provider !== layout.draft.provider || model !== layout.draft.model) {
-        const payload = await requestJson('/api/image-provider-selection', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({provider,arkModel:model})});
+      const sel = selectedModelSelection();
+      if (sel.provider !== layout.draft.provider || els.arkModelInput.value !== layout.draft.model) {
+        const payload = await requestJson('/api/image-provider-selection', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({provider:sel.provider,arkModel:sel.arkModel})});
         applyImageProviderConfig(payload.image_provider_config);
       }
       layout.saving = false; finishSettings(true); refreshCompact();
@@ -178,7 +180,8 @@
   settings.addEventListener('change', event => {
     if (![els.imageProviderSelect,els.arkModelInput].includes(event.target)) { refreshCompact(); return; }
     event.stopImmediatePropagation();
-    const hidden = isOpenAIProvider(selectedImageProvider()); els.arkModelField.hidden = hidden; els.arkModelField.style.display = hidden ? 'none' : '';
+    const sel = selectedModelSelection();
+    if (els.imageProviderSelect) els.imageProviderSelect.value = sel.provider;
     refreshCompact();
   }, true);
 
