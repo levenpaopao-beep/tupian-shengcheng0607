@@ -4399,11 +4399,11 @@ function reviewGenerationModelName(model) {
   const value = String(model || "").trim();
   const normalized = value.toLowerCase();
   const image = normalized.match(/^(?:gpt[-_])?image[-_]?([12](?:\.\d+)?)(?:$|[-_])/);
-  if (image) return `image${image[1]}`;
+  if (image) return `GPT${image[1]}`;
   const seedream = normalized.match(/(?:doubao[-_])?seedream[-_ ]?(\d+)[._-](\d+)(?:$|[-_])/);
-  if (seedream) return `seedream${seedream[1]}.${seedream[2]}`;
+  if (seedream) return `豆包${seedream[1]}.${seedream[2]}`;
   if (!value || /^(?:ai(?: 生图)?|ark|openai|manual|imagegen|pipeline|历史任务|豆包)$/i.test(value) || normalized.startsWith("ep-")) return "未记录";
-  return value;
+  return value.length > 10 ? `${value.slice(0, 10)}…` : value;
 }
 
 function reviewInvocationInfo(item) {

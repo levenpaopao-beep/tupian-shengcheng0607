@@ -1866,6 +1866,9 @@ def _provider_cost_dashboard(
             "confirmed_cents": 0,
             "risk_cents": 0,
             "historical_cents": 0,
+            "discounted_confirmed_cents": 0,
+            "discounted_risk_cents": 0,
+            "discounted_historical_cents": 0,
             "daily_warning_cents": warning_line,
             "warning_triggered": False,
         }
