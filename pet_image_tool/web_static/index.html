@@ -13,7 +13,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/static/petcircle-app-icon-32.png" />
     <link rel="apple-touch-icon" href="/static/petcircle-app-icon.png" />
     <link rel="stylesheet" href="/static/styles.css?v=20261026-picker-height-fix" />
-    <link rel="stylesheet" href="/static/review-layout.css?v=20261128-review-first" />
+    <link rel="stylesheet" href="/static/review-layout.css?v=20261212-trash-36h" />
     <link rel="stylesheet" href="/static/design-system-ai.css?v=20261207-v2" />
   </head>
   <body>
@@ -209,6 +209,7 @@
                   <button id="clearRegenerateSelectionButton" class="ghost" type="button">清空选择</button>
                   <button id="batchApproveReviewButton" class="ghost mobile-bulk-only" type="button" disabled>通过选中</button>
                   <button id="downloadApprovedReviewButton" class="primary review-download-button mobile-bulk-only" type="button" disabled>下载选中图片</button>
+                  <button id="openReviewTrashButton" class="ghost review-trash-entry" type="button" title="查看并恢复 36 小时内误删的审核图片">回收站</button>
                   <button id="deleteSelectedReviewButton" class="ghost danger-link mobile-bulk-only" type="button" disabled>删除选中图片</button>
                   <button id="regenerateButton" class="primary mobile-bulk-only">生成选中重出任务</button>
                   <button id="deleteAllReviewButton" class="ghost danger-link mobile-bulk-only">清空审核列表</button>
@@ -450,6 +451,50 @@
       </div>
     </div>
 
+    <div id="reviewDeleteConfirmDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="reviewDeleteConfirmTitle">
+      <div class="task-dialog-card review-delete-confirm-card">
+        <header class="review-delete-confirm-head">
+          <span class="review-delete-badge">危险操作 · 删除审核图片</span>
+          <strong id="reviewDeleteConfirmTitle">确定删除选中的图片吗？</strong>
+        </header>
+        <div class="review-delete-warning-box" role="alert">
+          <strong>注意：这是删除操作，不是下载！</strong>
+          <p>确认后会把图片移入回收站保留 36 小时（超时自动永久清理），并从审核列表移出；如误删可在「回收站」一键找回。</p>
+        </div>
+        <div id="reviewDeleteConfirmBody" class="review-delete-confirm-body"></div>
+        <label class="review-delete-ack">
+          <input id="reviewDeleteConfirmAck" type="checkbox" />
+          <span id="reviewDeleteConfirmAckText">我确认这不是下载操作，同意删除这些图片</span>
+        </label>
+        <div class="task-dialog-actions review-delete-confirm-actions">
+          <button id="cancelReviewDeleteConfirm" class="primary" type="button">取消，保留图片</button>
+          <button id="switchToDownloadFromDelete" class="ghost" type="button">改为下载选中图片</button>
+          <button id="submitReviewDeleteConfirm" class="review-delete-danger-btn" type="button" disabled>确认删除</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="reviewTrashDialog" class="task-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="reviewTrashDialogTitle">
+      <div class="task-dialog-card review-trash-dialog-card">
+        <header class="review-trash-head">
+          <div>
+            <strong id="reviewTrashDialogTitle">审核图片回收站（保留 36 小时）</strong>
+            <p>误删的审核图片会在此保留 36 小时，到期自动永久清理；可随时恢复回「出图审核」继续下载。</p>
+          </div>
+          <button id="closeReviewTrashDialog" class="ghost" type="button">关闭</button>
+        </header>
+        <div class="review-trash-toolbar">
+          <div class="review-trash-toolbar-actions">
+            <button id="selectAllReviewTrashButton" class="ghost" type="button" disabled>全选</button>
+            <button id="clearReviewTrashSelectionButton" class="ghost" type="button" disabled>清空选择</button>
+            <button id="restoreSelectedReviewTrashButton" class="primary" type="button" disabled>恢复选中图片</button>
+          </div>
+          <span id="reviewTrashStatus" class="review-trash-status" role="status">正在读取回收站...</span>
+        </div>
+        <div id="reviewTrashList" class="review-trash-grid"></div>
+      </div>
+    </div>
+
     <input id="productRoot" type="hidden" value="" />
     <input id="imagegenOutputRoot" type="hidden" value="" />
 
@@ -554,7 +599,7 @@
       </section>
     </div>
 
-    <script src="/static/app.js?v=20261209-v3"></script>
-    <script src="/static/review-layout.js?v=20261207-v2"></script>
+    <script src="/static/app.js?v=20261212-trash-36h"></script>
+    <script src="/static/review-layout.js?v=20261212-trash-36h"></script>
   </body>
 </html>

@@ -26,6 +26,10 @@ const state = {
   reviewPage: 1,
   selectedReviewJobIds: new Set(),
   selectedRegenerateJobIds: new Set(),
+  reviewTrashItems: [],
+  reviewTrashCount: 0,
+  reviewTrashRetentionHours: 36,
+  selectedReviewTrashIds: new Set(),
   imagegenTasks: [],
   currentPackagePath: "",
   imagegenStatusPollTimer: null,
@@ -304,6 +308,22 @@ const els = {
   generationConfirmBody: document.getElementById("generationConfirmBody"),
   cancelGenerationConfirm: document.getElementById("cancelGenerationConfirm"),
   submitGenerationConfirm: document.getElementById("submitGenerationConfirm"),
+  reviewDeleteConfirmDialog: document.getElementById("reviewDeleteConfirmDialog"),
+  reviewDeleteConfirmTitle: document.getElementById("reviewDeleteConfirmTitle"),
+  reviewDeleteConfirmBody: document.getElementById("reviewDeleteConfirmBody"),
+  reviewDeleteConfirmAck: document.getElementById("reviewDeleteConfirmAck"),
+  reviewDeleteConfirmAckText: document.getElementById("reviewDeleteConfirmAckText"),
+  cancelReviewDeleteConfirm: document.getElementById("cancelReviewDeleteConfirm"),
+  switchToDownloadFromDelete: document.getElementById("switchToDownloadFromDelete"),
+  submitReviewDeleteConfirm: document.getElementById("submitReviewDeleteConfirm"),
+  openReviewTrashButton: document.getElementById("openReviewTrashButton"),
+  reviewTrashDialog: document.getElementById("reviewTrashDialog"),
+  closeReviewTrashDialog: document.getElementById("closeReviewTrashDialog"),
+  selectAllReviewTrashButton: document.getElementById("selectAllReviewTrashButton"),
+  clearReviewTrashSelectionButton: document.getElementById("clearReviewTrashSelectionButton"),
+  restoreSelectedReviewTrashButton: document.getElementById("restoreSelectedReviewTrashButton"),
+  reviewTrashStatus: document.getElementById("reviewTrashStatus"),
+  reviewTrashList: document.getElementById("reviewTrashList"),
 };
 
 const directoryPickerState = {
@@ -378,6 +398,7 @@ async function boot() {
   state.selectedScenes.clear();
   updateLibraries(payload.libraries);
   updateReview(payload.review);
+  updateReviewTrashCount(payload.review_trash_count ?? 0, payload.review_trash_retention_hours);
   updateReviewAssetSummary(payload.review_asset_summary);
   updateImagegenTasks(payload.imagegen_tasks || []);
   window.setTimeout(() => refreshInitialHistory().catch(() => {}), 800);
@@ -397,6 +418,9 @@ async function refreshInitialHistory() {
   ]);
   updateImagegenTasks(tasksPayload.tasks || []);
   updateReview(reviewPayload.review || null);
+  if (reviewPayload.trash_count !== undefined) {
+    updateReviewTrashCount(reviewPayload.trash_count, reviewPayload.retention_hours);
+  }
 }
 
 async function loadInitialState() {
@@ -3823,6 +3847,98 @@ async function deleteAllReviewItems() {
   }
 }
 
+function confirmDeleteSelectedReviewImages(items) {
+  const count = items.length;
+  if (
+    !els.reviewDeleteConfirmDialog ||
+    !els.reviewDeleteConfirmBody ||
+    !els.reviewDeleteConfirmAck ||
+    !els.submitReviewDeleteConfirm ||
+    !els.cancelReviewDeleteConfirm
+  ) {
+    return Promise.resolve(
+      window.confirm(`【危险操作·不是下载】确定永久删除选中的 ${count} 张审核图片吗？这会删除服务器上的成品图片文件，且无法恢复。`)
+        ? "delete"
+        : "cancel"
+    );
+  }
+  const products = [...new Set(items.map((item) => String(item.product_name || "未命名商品").trim()).filter(Boolean))];
+  const productSummary =
+    products.length <= 3 ? products.join("、") : `${products.slice(0, 3).join("、")} 等 ${products.length} 款商品`;
+  const previewItems = items.slice(0, 6);
+  const extraCount = Math.max(0, count - previewItems.length);
+  const thumbsHtml = previewItems
+    .map((item) => {
+      const rawUrl = item.output_url || (item.output_path ? `/media?path=${encodeURIComponent(item.output_path)}` : "");
+      const thumbUrl = rawUrl ? listPreviewUrl(rawUrl) : "";
+      const label = `${item.product_name || "未命名"} · ${reviewViewLabel(item.view || "")}`;
+      return thumbUrl
+        ? `<span class="review-delete-thumb" title="${escapeHtml(label)}"><img src="${escapeHtml(thumbUrl)}" alt="${escapeHtml(label)}" loading="lazy" decoding="async" /></span>`
+        : `<span class="review-delete-thumb empty" title="${escapeHtml(label)}">无图</span>`;
+    })
+    .join("");
+  const extraHtml = extraCount > 0 ? `<span class="review-delete-thumb more">+${extraCount} 张</span>` : "";
+
+  if (els.reviewDeleteConfirmTitle) {
+    els.reviewDeleteConfirmTitle.textContent = `确定删除选中的 ${count} 张图片吗？`;
+  }
+  els.reviewDeleteConfirmBody.innerHTML = `
+    <div class="review-delete-meta">
+      <div><span>即将移入回收站</span><strong class="review-delete-count">共 ${count} 张图片（保留 ${state.reviewTrashRetentionHours || 36} 小时）</strong></div>
+      <div><span>涉及商品</span><strong>${escapeHtml(productSummary || "-")}</strong></div>
+    </div>
+    <div class="review-delete-thumb-strip">${thumbsHtml}${extraHtml}</div>
+  `;
+  els.reviewDeleteConfirmAck.checked = false;
+  if (els.reviewDeleteConfirmAckText) {
+    els.reviewDeleteConfirmAckText.textContent = `我确认这不是下载操作，同意删除这 ${count} 张图片`;
+  }
+  els.submitReviewDeleteConfirm.disabled = true;
+  els.submitReviewDeleteConfirm.textContent = `确认删除（${count} 张）`;
+  const downloadableCount = items.filter((item) => item.output_url || item.output_path).length;
+  if (els.switchToDownloadFromDelete) {
+    els.switchToDownloadFromDelete.hidden = downloadableCount <= 0;
+    els.switchToDownloadFromDelete.textContent = `改为下载选中图片（${downloadableCount}）`;
+  }
+  els.reviewDeleteConfirmDialog.classList.remove("hidden");
+  setTimeout(() => els.cancelReviewDeleteConfirm?.focus(), 0);
+
+  return new Promise((resolve) => {
+    const cleanupAndResolve = (action) => {
+      els.reviewDeleteConfirmDialog.classList.add("hidden");
+      els.reviewDeleteConfirmAck.onchange = null;
+      els.submitReviewDeleteConfirm.onclick = null;
+      els.cancelReviewDeleteConfirm.onclick = null;
+      if (els.switchToDownloadFromDelete) els.switchToDownloadFromDelete.onclick = null;
+      els.reviewDeleteConfirmDialog.onclick = null;
+      document.removeEventListener("keydown", onKeyDown, true);
+      resolve(action);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cleanupAndResolve("cancel");
+      }
+    };
+    els.reviewDeleteConfirmAck.onchange = () => {
+      els.submitReviewDeleteConfirm.disabled = !els.reviewDeleteConfirmAck.checked;
+    };
+    els.cancelReviewDeleteConfirm.onclick = () => cleanupAndResolve("cancel");
+    if (els.switchToDownloadFromDelete) {
+      els.switchToDownloadFromDelete.onclick = () => cleanupAndResolve("download");
+    }
+    els.submitReviewDeleteConfirm.onclick = () => {
+      if (!els.reviewDeleteConfirmAck.checked) return;
+      cleanupAndResolve("delete");
+    };
+    els.reviewDeleteConfirmDialog.onclick = (event) => {
+      if (event.target === els.reviewDeleteConfirmDialog) cleanupAndResolve("cancel");
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+  });
+}
+
 async function deleteSelectedReviewImages() {
   const items = selectedReviewItems();
   const jobIds = items.map((item) => String(item.job_id || "")).filter(Boolean);
@@ -3830,7 +3946,12 @@ async function deleteSelectedReviewImages() {
     els.reviewSummary.textContent = "请先选择要删除的图片。";
     return;
   }
-  if (!window.confirm(`确定删除选中的 ${jobIds.length} 张审核图片吗？这会删除服务器上的成品图片文件，并从审核列表移出。`)) return;
+  const decision = await confirmDeleteSelectedReviewImages(items);
+  if (decision === "download") {
+    await downloadSelectedReviewImages();
+    return;
+  }
+  if (decision !== "delete") return;
   if (els.deleteSelectedReviewButton) {
     els.deleteSelectedReviewButton.disabled = true;
     els.deleteSelectedReviewButton.textContent = "删除中...";
@@ -3844,13 +3965,178 @@ async function deleteSelectedReviewImages() {
     state.selectedReviewJobIds.clear();
     state.selectedRegenerateJobIds.clear();
     updateReview(payload.review);
+    if (payload.trash_count !== undefined) {
+      updateReviewTrashCount(payload.trash_count, payload.retention_hours);
+    }
     await refreshReviewAssetSummary().catch(() => {});
     const deletedWithoutDownload = Number(payload.deleted_without_download_count || 0);
+    const retentionHours = Number(payload.retention_hours || state.reviewTrashRetentionHours || 36);
     els.reviewSummary.textContent = deletedWithoutDownload
-      ? `已删除选中图片 ${payload.deleted_count || jobIds.length} 张，其中未下载直接删除 ${deletedWithoutDownload} 张。`
-      : `已删除选中图片 ${payload.deleted_count || jobIds.length} 张。`;
+      ? `已将选中的 ${payload.deleted_count || jobIds.length} 张图片移入回收站（保留 ${retentionHours} 小时，其中未下载 ${deletedWithoutDownload} 张），误删可在「回收站」找回。`
+      : `已将选中的 ${payload.deleted_count || jobIds.length} 张图片移入回收站（保留 ${retentionHours} 小时），误删可在「回收站」找回。`;
   } finally {
     renderRegenerateSelectionControls();
+  }
+}
+
+function updateReviewTrashCount(count, retentionHours) {
+  const safeCount = Math.max(0, Number(count || 0));
+  state.reviewTrashCount = safeCount;
+  if (retentionHours) state.reviewTrashRetentionHours = Number(retentionHours) || 36;
+  if (!els.openReviewTrashButton) return;
+  els.openReviewTrashButton.textContent = safeCount > 0 ? `回收站（${safeCount}）` : "回收站";
+  els.openReviewTrashButton.classList.toggle("has-items", safeCount > 0);
+}
+
+function formatTrashRemaining(remainingSeconds) {
+  const sec = Math.max(0, Number(remainingSeconds || 0));
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  if (hours >= 1) return `剩余 ${hours} 小时 ${mins} 分`;
+  if (mins >= 1) return `剩余 ${mins} 分钟`;
+  return "即将到期";
+}
+
+function renderReviewTrashControls() {
+  const total = state.reviewTrashItems.length;
+  const selectedCount = state.selectedReviewTrashIds.size;
+  if (els.selectAllReviewTrashButton) {
+    els.selectAllReviewTrashButton.disabled = total <= 0;
+    els.selectAllReviewTrashButton.textContent = total > 0 ? `全选（${total}）` : "全选";
+  }
+  if (els.clearReviewTrashSelectionButton) {
+    els.clearReviewTrashSelectionButton.disabled = selectedCount <= 0;
+  }
+  if (els.restoreSelectedReviewTrashButton) {
+    els.restoreSelectedReviewTrashButton.disabled = selectedCount <= 0;
+    els.restoreSelectedReviewTrashButton.textContent = selectedCount > 0 ? `恢复选中图片（${selectedCount}）` : "恢复选中图片";
+  }
+}
+
+function renderReviewTrashList() {
+  if (!els.reviewTrashList) return;
+  const items = state.reviewTrashItems || [];
+  const validIds = new Set(items.map((item) => String(item.trash_id || "")));
+  [...state.selectedReviewTrashIds].forEach((id) => {
+    if (!validIds.has(String(id))) state.selectedReviewTrashIds.delete(id);
+  });
+  renderReviewTrashControls();
+  if (!items.length) {
+    els.reviewTrashList.innerHTML = `<div class="review-trash-empty">回收站是空的（最近 ${state.reviewTrashRetentionHours || 36} 小时内没有可恢复的已删除图片）</div>`;
+    if (els.reviewTrashStatus) {
+      els.reviewTrashStatus.textContent = `保留 ${state.reviewTrashRetentionHours || 36} 小时，到期自动永久清理`;
+    }
+    return;
+  }
+  if (els.reviewTrashStatus) {
+    els.reviewTrashStatus.textContent = `共 ${items.length} 张可恢复（超时自动永久清理）`;
+  }
+  els.reviewTrashList.innerHTML = items
+    .map((item) => {
+      const trashId = String(item.trash_id || "");
+      const checked = state.selectedReviewTrashIds.has(trashId);
+      const title = `${item.product_name || "未命名商品"} · ${reviewViewLabel(item.view || "")}`;
+      const meta = [item.model_label || item.model_breed || "", item.scene_id || ""].filter(Boolean).join(" / ");
+      const remaining = formatTrashRemaining(item.remaining_seconds);
+      const expiringSoon = Number(item.remaining_seconds || 0) < 6 * 3600;
+      const deletedText = formatTaskTime(item.deleted_at || "");
+      const operatorTag = item.operator_username ? `<span class="review-trash-op">操作员：${escapeHtml(item.operator_username)}</span>` : "";
+      const undownloadedTag = item.downloaded_before_delete ? "" : `<span class="review-trash-warn">删前未下载</span>`;
+      return `
+        <article class="review-trash-card ${checked ? "selected" : ""}" data-trash-card="${escapeHtml(trashId)}">
+          <label class="review-trash-check">
+            <input type="checkbox" data-trash-select="${escapeHtml(trashId)}" ${checked ? "checked" : ""} />
+            <span>选择</span>
+          </label>
+          <button type="button" class="review-trash-thumb" data-trash-preview="${escapeHtml(item.image_url || "")}" data-trash-title="${escapeHtml(title)}" aria-label="放大查看">
+            <img src="${escapeHtml(item.preview_url || item.image_url || "")}" alt="${escapeHtml(title)}" loading="lazy" decoding="async" />
+          </button>
+          <div class="review-trash-info">
+            <strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong>
+            <span class="review-trash-meta" title="${escapeHtml(meta)}">${escapeHtml(meta || "-")}</span>
+            <div class="review-trash-tags">
+              <span class="review-trash-remain ${expiringSoon ? "soon" : ""}">${escapeHtml(remaining)}</span>
+              ${undownloadedTag}
+            </div>
+            <div class="review-trash-foot">
+              <span>删除于 ${escapeHtml(deletedText || item.deleted_at || "-")}</span>
+              ${operatorTag}
+            </div>
+            <button type="button" class="primary small review-trash-restore-one" data-trash-restore="${escapeHtml(trashId)}">恢复到审核</button>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  els.reviewTrashList.querySelectorAll("[data-trash-select]").forEach((input) => {
+    input.addEventListener("change", () => {
+      const id = String(input.dataset.trashSelect || "");
+      if (!id) return;
+      if (input.checked) state.selectedReviewTrashIds.add(id);
+      else state.selectedReviewTrashIds.delete(id);
+      input.closest(".review-trash-card")?.classList.toggle("selected", input.checked);
+      renderReviewTrashControls();
+    });
+  });
+  els.reviewTrashList.querySelectorAll("[data-trash-preview]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openLightbox(btn.dataset.trashPreview || "", btn.dataset.trashTitle || "");
+    });
+  });
+  els.reviewTrashList.querySelectorAll("[data-trash-restore]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      restoreReviewTrashItems([String(btn.dataset.trashRestore || "")]).catch(showError);
+    });
+  });
+}
+
+async function openReviewTrashDialog() {
+  if (!els.reviewTrashDialog) return;
+  state.selectedReviewTrashIds.clear();
+  els.reviewTrashDialog.classList.remove("hidden");
+  if (els.reviewTrashStatus) els.reviewTrashStatus.textContent = "正在读取回收站...";
+  if (els.reviewTrashList) els.reviewTrashList.innerHTML = "";
+  const payload = await requestJson("/api/review-trash");
+  state.reviewTrashItems = Array.isArray(payload.items) ? payload.items : [];
+  updateReviewTrashCount(payload.count ?? state.reviewTrashItems.length, payload.retention_hours);
+  renderReviewTrashList();
+}
+
+function closeReviewTrashDialog() {
+  if (!els.reviewTrashDialog) return;
+  els.reviewTrashDialog.classList.add("hidden");
+}
+
+async function restoreReviewTrashItems(trashIds) {
+  const ids = (trashIds || []).map((id) => String(id || "").trim()).filter(Boolean);
+  if (!ids.length) return;
+  if (els.restoreSelectedReviewTrashButton) {
+    els.restoreSelectedReviewTrashButton.disabled = true;
+    els.restoreSelectedReviewTrashButton.textContent = "恢复中...";
+  }
+  if (els.reviewTrashStatus) els.reviewTrashStatus.textContent = `正在恢复 ${ids.length} 张图片...`;
+  try {
+    const payload = await requestJson("/api/review-trash-restore", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ trashIds: ids }),
+    });
+    ids.forEach((id) => state.selectedReviewTrashIds.delete(id));
+    if (payload.review) updateReview(payload.review);
+    const trash = payload.trash || {};
+    state.reviewTrashItems = Array.isArray(trash.items) ? trash.items : [];
+    updateReviewTrashCount(payload.trash_count ?? state.reviewTrashItems.length, trash.retention_hours);
+    renderReviewTrashList();
+    const restoredCount = Number(payload.restored_count || 0);
+    const missingCount = Number(payload.missing_count || 0);
+    const message = missingCount
+      ? `已恢复 ${restoredCount} 张图片回「出图审核」，另有 ${missingCount} 张已过期或不存在。`
+      : `已恢复 ${restoredCount} 张图片回「出图审核」，可直接查看和下载。`;
+    if (els.reviewTrashStatus) els.reviewTrashStatus.textContent = message;
+    if (els.reviewSummary) els.reviewSummary.textContent = message;
+  } finally {
+    renderReviewTrashControls();
   }
 }
 
@@ -5089,6 +5375,34 @@ els.clearSceneLibraryFilters?.addEventListener("click", () => {
 els.auditButton?.addEventListener("click", auditOutputs);
 els.exportReviewCsvButton?.addEventListener("click", () => exportReviewCsv().catch(showError));
 if (els.downloadApprovedReviewButton) els.downloadApprovedReviewButton.addEventListener("click", () => downloadSelectedReviewImages().catch(showError));
+els.openReviewTrashButton?.addEventListener("click", () => openReviewTrashDialog().catch(showError));
+els.closeReviewTrashDialog?.addEventListener("click", closeReviewTrashDialog);
+els.reviewTrashDialog?.addEventListener("click", (event) => {
+  if (event.target === els.reviewTrashDialog) closeReviewTrashDialog();
+});
+document.addEventListener("keydown", (event) => {
+  if (
+    event.key === "Escape" &&
+    els.reviewTrashDialog &&
+    !els.reviewTrashDialog.classList.contains("hidden") &&
+    (!els.lightbox || els.lightbox.classList.contains("hidden"))
+  ) {
+    closeReviewTrashDialog();
+  }
+});
+els.selectAllReviewTrashButton?.addEventListener("click", () => {
+  state.reviewTrashItems.forEach((item) => {
+    if (item.trash_id) state.selectedReviewTrashIds.add(String(item.trash_id));
+  });
+  renderReviewTrashList();
+});
+els.clearReviewTrashSelectionButton?.addEventListener("click", () => {
+  state.selectedReviewTrashIds.clear();
+  renderReviewTrashList();
+});
+els.restoreSelectedReviewTrashButton?.addEventListener("click", () => {
+  restoreReviewTrashItems([...state.selectedReviewTrashIds]).catch(showError);
+});
 els.deleteSelectedReviewButton?.addEventListener("click", () => deleteSelectedReviewImages().catch(showError));
 els.selectCurrentReviewPageButton?.addEventListener("click", selectCurrentReviewPageItems);
 els.selectAllRegenerateButton?.addEventListener("click", selectVisibleRegenerateItems);

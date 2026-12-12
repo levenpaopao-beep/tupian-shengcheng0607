@@ -109,6 +109,43 @@ class SceneAccessAndSecurityTests(unittest.TestCase):
         self.assertIn('"/api/review-status-bulk"', web_app_src)
         self.assertIn("def _update_review_status_bulk", web_app_src)
 
+    def test_review_delete_guard_and_more_menu_autoclose(self):
+        static_dir = ROOT / "pet_image_tool" / "web_static"
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        review_js = (static_dir / "review-layout.js").read_text(encoding="utf-8")
+        review_css = (static_dir / "review-layout.css").read_text(encoding="utf-8")
+        app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+        # Prominent red delete confirmation modal with checkbox ack & switch-to-download escape hatch
+        self.assertIn('id="reviewDeleteConfirmDialog"', html)
+        self.assertIn('id="reviewDeleteConfirmAck"', html)
+        self.assertIn('id="switchToDownloadFromDelete"', html)
+        self.assertIn('id="submitReviewDeleteConfirm"', html)
+        self.assertIn('id="openReviewTrashButton"', html)
+        self.assertIn('id="reviewTrashDialog"', html)
+        self.assertIn('注意：这是删除操作，不是下载！', html)
+        self.assertIn('保留 36 小时', html)
+        self.assertIn('/static/app.js?v=20261212-trash-36h', html)
+        self.assertIn('/static/review-layout.js?v=20261212-trash-36h', html)
+        self.assertIn('/static/review-layout.css?v=20261212-trash-36h', html)
+
+        # App logic routes deleteSelectedReviewImages through custom modal & supports download redirect & trash restore
+        self.assertIn("function confirmDeleteSelectedReviewImages(items)", app_js)
+        self.assertIn('if (decision === "download")', app_js)
+        self.assertIn("els.submitReviewDeleteConfirm.disabled = !els.reviewDeleteConfirmAck.checked;", app_js)
+        self.assertIn("/api/review-trash", app_js)
+        self.assertIn("/api/review-trash-restore", app_js)
+
+        # "更多操作" menu places non-destructive action first and auto-closes
+        self.assertIn("['regenerateButton', 'deleteSelectedReviewButton', 'deleteAllReviewButton']", review_js)
+        self.assertIn("const closeReviewMore = () => { more.open = false; };", review_js)
+        self.assertIn("closeReviewMore();", review_js)
+
+        # High-contrast red modal styling & recycle bin dialog styling
+        self.assertIn("body #reviewDeleteConfirmDialog{z-index:1450;}", review_css)
+        self.assertIn("body #reviewTrashDialog{z-index:1350;}", review_css)
+        self.assertIn(".review-delete-danger-btn{background:#dc2626!important;", review_css)
+
 
 if __name__ == "__main__":
     unittest.main()

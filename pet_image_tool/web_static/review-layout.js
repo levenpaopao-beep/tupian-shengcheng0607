@@ -47,8 +47,18 @@
   q('#settingsKeyButton').addEventListener('click', () => els.openArkKeyConfig.click());
   const more = create('details', 'review-more', '<summary>更多操作</summary><div></div>');
   const actions = q('.review-actions', root); actions.append(more);
-  ['deleteSelectedReviewButton', 'regenerateButton', 'deleteAllReviewButton'].forEach(id => q('div', more).append(document.getElementById(id)));
-  document.getElementById('deleteAllReviewButton')?.classList.add('danger-divider');
+  ['regenerateButton', 'deleteSelectedReviewButton', 'deleteAllReviewButton'].forEach(id => q('div', more).append(document.getElementById(id)));
+  document.getElementById('deleteSelectedReviewButton')?.classList.add('danger-divider');
+  const closeReviewMore = () => { more.open = false; };
+  q('div', more).addEventListener('click', (event) => {
+    if (event.target.closest('button')) closeReviewMore();
+  });
+  document.addEventListener('click', (event) => {
+    if (more.open && !more.contains(event.target)) closeReviewMore();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && more.open) closeReviewMore();
+  });
   const reviewFilters = create('div', 'review-filter-tools');
   reviewFilters.append(q('.review-filter-row', root), q('.review-scope-filters', root));
   q('.review-toolbar', root).after(reviewFilters);
@@ -81,6 +91,7 @@
 
   function setView(view) {
     if (!Object.hasOwn(viewNames, view)) return;
+    closeReviewMore();
     layout.view = view;
     notice.hidden = view === 'tasks' || !els.summary.textContent.trim() || !els.summary.classList.contains('visible');
     [[els.reviewQueue,'review'],[tasks,'tasks'],[products,'products']].forEach(([node,key]) => { node.hidden = key !== view; });

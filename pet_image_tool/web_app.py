@@ -57,6 +57,14 @@ from .platform.db import apply_schema, open_connection as open_platform_connecti
 from .platform.plans import PlanService
 from .platform.reporting import ReportingService
 from .prompt_v6 import normalize_prompt_version, prompt_version_label
+from .review_trash import (
+    REVIEW_TRASH_RETENTION_HOURS,
+    get_review_trash_entry,
+    list_review_trash_entries,
+    move_review_item_to_trash,
+    purge_expired_review_trash,
+    restore_review_trash_entry,
+)
 from .scene_presets import ScenePresetStore
 from .scene_access import (
     can_permanently_delete_scene,
@@ -917,6 +925,7 @@ def _daily_startup_cache_cleanup(log_root: Path) -> None:
         if path.exists() and path.is_file():
             path.unlink()
 
+    purge_expired_review_trash(log_root)
     marker_path.write_text(today, encoding="utf-8")
 
 
@@ -3099,15 +3108,31 @@ def _review_approved_download_zip_path(state: WebAppState, review: dict, job_ids
     return zip_path
 
 
+def _start_review_trash_cleanup_loop(log_root: Path, interval_seconds: int = 1800) -> Thread:
+    def _loop() -> None:
+        while True:
+            time.sleep(max(60, int(interval_seconds)))
+            try:
+                purge_expired_review_trash(log_root)
+            except Exception:  # noqa: BLE001
+                pass
+
+    thread = Thread(target=_loop, name="review-trash-cleanup", daemon=True)
+    thread.start()
+    return thread
+
+
 def launch_web_app(config_path: Path, host: str = "127.0.0.1", port: int = 8765) -> None:  # pragma: no cover
     _load_local_env_if_needed(config_path.parent / ".env.local")
     config = load_config(config_path)
     ensure_solid_hard_light_scene_presets(config.scene_library_path)
     _daily_startup_cache_cleanup(config.log_root)
+    purge_expired_review_trash(config.log_root)
     cleanup_temporary_user_files(config)
     state = WebAppState(config=config, config_path=config_path, platform_store=_initial_platform_store_from_env())
     handler = _make_handler(state)
     _resume_interrupted_ark_tasks(state)
+    _start_review_trash_cleanup_loop(config.log_root)
     server = ThreadingHTTPServer((host, port), handler)
     print(f"Web UI running at http://{host}:{port}")
     server.serve_forever()
@@ -4674,6 +4699,8 @@ def _make_handler(state: WebAppState):
                     can_manage_user=self._admin_can_manage_user,
                 )
                 payload["review_asset_summary"] = self._review_asset_summary_for_current_user()
+                payload["review_trash_count"] = self._review_trash_response_payload(purge=False)["count"]
+                payload["review_trash_retention_hours"] = REVIEW_TRASH_RETENTION_HOURS
                 if user is not None:
                     payload["preferences"] = _load_account_web_ui_preferences(state.config, user)
                     payload["account"] = self._public_user(user)
@@ -4743,7 +4770,19 @@ def _make_handler(state: WebAppState):
                     account_mode_required=self._account_mode_required(),
                     can_manage_user=self._admin_can_manage_user,
                 )
-                self._send_json({"ok": True, "review": review})
+                self._send_json(
+                    {
+                        "ok": True,
+                        "review": review,
+                        "trash_count": self._review_trash_response_payload(purge=False)["count"],
+                        "retention_hours": REVIEW_TRASH_RETENTION_HOURS,
+                    }
+                )
+                return
+            if parsed.path == "/api/review-trash":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._send_json({"ok": True, **self._review_trash_response_payload(purge=True)})
                 return
             if parsed.path == "/api/review-asset-summary":
                 if self._reject_unauthenticated_for_account_mode():
@@ -4999,6 +5038,24 @@ def _make_handler(state: WebAppState):
                 if self._reject_unauthenticated_for_account_mode():
                     return
                 query = parse_qs(parsed.query)
+                review_trash_id = str(query.get("reviewTrash", [""])[0]).strip()
+                if review_trash_id:
+                    entry = get_review_trash_entry(state.config.log_root, review_trash_id)
+                    if entry is None:
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                        return
+                    if not self._current_user_can_access_review_trash_entry(entry):
+                        self.send_error(HTTPStatus.FORBIDDEN)
+                        return
+                    path = Path(str(entry.get("trash_path", ""))).expanduser()
+                    if not path.exists() or not path.is_file():
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                        return
+                    if query.get("preview", [""])[0] == "1":
+                        send_list_preview(self, path)
+                    else:
+                        self._send_file(path)
+                    return
                 review_job_id = str(query.get("reviewJob", [""])[0]).strip()
                 if review_job_id:
                     item = self._review_item_for_job_id(review_job_id)
@@ -5174,7 +5231,14 @@ def _make_handler(state: WebAppState):
                 self._delete_review_item(payload)
                 return
             if parsed.path == "/api/review-delete-files":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
                 self._delete_review_files(payload)
+                return
+            if parsed.path == "/api/review-trash-restore":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._restore_review_trash_files(payload)
                 return
             if parsed.path == "/api/review-download-record":
                 self._record_review_download(payload)
@@ -5594,6 +5658,100 @@ def _make_handler(state: WebAppState):
                 payload["items"] = items
                 payload["summary"] = PipelineService._review_summary(items)
                 _write_json_file_atomic(manifest_path, payload)
+
+        def _restore_review_manifest_items(self, restored_items: list[dict]) -> None:
+            if not restored_items:
+                return
+            manifest_path = state.config.log_root / "review_manifest.json"
+            lock = getattr(state.service, "_review_manifest_lock", _REVIEW_FALLBACK_LOCK)
+            with lock:
+                if manifest_path.exists():
+                    try:
+                        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    except Exception:  # noqa: BLE001
+                        payload = {"items": [], "summary": {}}
+                else:
+                    payload = {"items": [], "summary": {}}
+                existing_items = [item for item in payload.get("items", []) if isinstance(item, dict)]
+                restored_ids = {str(item.get("job_id", "")).strip() for item in restored_items if str(item.get("job_id", "")).strip()}
+                restored_paths = {str(item.get("output_path", "")).strip() for item in restored_items if str(item.get("output_path", "")).strip()}
+                filtered = [
+                    item
+                    for item in existing_items
+                    if str(item.get("job_id", "")).strip() not in restored_ids
+                    and str(item.get("output_path", "")).strip() not in restored_paths
+                ]
+                merged = list(restored_items) + filtered
+                payload["items"] = merged
+                payload["summary"] = PipelineService._review_summary(merged)
+                _write_json_file_atomic(manifest_path, payload)
+
+        def _review_trash_entry_owner_user_id(self, entry: dict) -> int | None:
+            for key in ("operator_user_id", "deleted_by_user_id"):
+                raw = entry.get(key)
+                if raw not in (None, ""):
+                    try:
+                        return int(raw)
+                    except (TypeError, ValueError):
+                        pass
+            item = entry.get("item")
+            if isinstance(item, dict):
+                record = _review_item_task_record(state, item)
+                if record is not None:
+                    return _imagegen_task_billing_user_id(record)
+            return None
+
+        def _current_user_can_access_review_trash_entry(self, entry: dict) -> bool:
+            if not self._account_mode_enabled():
+                return True
+            user = self._current_user()
+            if user is None:
+                return False
+            owner_id = self._review_trash_entry_owner_user_id(entry)
+            if user.get("role") == "admin":
+                if owner_id is None:
+                    return True
+                return bool(self._admin_can_manage_user(owner_id))
+            try:
+                current_user_id = int(user["id"])
+            except (KeyError, TypeError, ValueError):
+                return False
+            return owner_id is not None and owner_id == current_user_id
+
+        def _review_trash_response_payload(self, *, purge: bool = True) -> dict:
+            entries = list_review_trash_entries(state.config.log_root, purge=purge)
+            user = self._current_user()
+            is_admin = bool(user is not None and user.get("role") == "admin") or not self._account_mode_enabled()
+            visible_items: list[dict] = []
+            for entry in entries:
+                if not self._current_user_can_access_review_trash_entry(entry):
+                    continue
+                trash_id = str(entry.get("trash_id", ""))
+                encoded_id = quote(trash_id, safe="")
+                row = {
+                    "trash_id": trash_id,
+                    "job_id": str(entry.get("job_id", "")),
+                    "product_name": str(entry.get("product_name", "")),
+                    "model_label": str(entry.get("model_label", "")),
+                    "model_breed": str(entry.get("model_breed", "")),
+                    "scene_id": str(entry.get("scene_id", "")),
+                    "view": str(entry.get("view", "")),
+                    "deleted_at": str(entry.get("deleted_at", "")),
+                    "expires_at": str(entry.get("expires_at", "")),
+                    "remaining_seconds": int(entry.get("remaining_seconds", 0) or 0),
+                    "downloaded_before_delete": bool(entry.get("downloaded_before_delete")),
+                    "preview_url": f"/media?reviewTrash={encoded_id}&preview=1",
+                    "image_url": f"/media?reviewTrash={encoded_id}",
+                }
+                if is_admin:
+                    row["operator_username"] = str(entry.get("operator_username", "") or entry.get("deleted_by_username", ""))
+                    row["deleted_by_username"] = str(entry.get("deleted_by_username", ""))
+                visible_items.append(row)
+            return {
+                "retention_hours": REVIEW_TRASH_RETENTION_HOURS,
+                "count": len(visible_items),
+                "items": visible_items,
+            }
 
         def _export_visible_review_csv(self) -> Path:
             if not self._account_mode_enabled():
@@ -7486,9 +7644,13 @@ def _make_handler(state: WebAppState):
                 self._send_json({"ok": False, "error": "jobIds is required"}, HTTPStatus.BAD_REQUEST)
                 return
             deleted_count = 0
+            trashed_count = 0
             deleted_without_download_items: list[dict] = []
             deleted_after_download_items: list[dict] = []
             downloaded_job_ids = _downloaded_review_job_ids(state)
+            current_user = self._current_user()
+            deleted_by_user_id = _review_asset_event_user_id(current_user)
+            deleted_by_username = str(current_user.get("username", "")) if current_user is not None else ""
             try:
                 for job_id in job_ids:
                     if self._reject_forbidden_review_job_id(job_id):
@@ -7498,9 +7660,27 @@ def _make_handler(state: WebAppState):
                         raise KeyError(f"review item not found: {job_id}")
                     output_path = Path(str(item.get("output_path", ""))).expanduser()
                     if output_path.exists() and output_path.is_file():
-                        output_path.unlink()
+                        record = _review_item_task_record(state, item)
+                        owner_id = _imagegen_task_billing_user_id(record) if record is not None else deleted_by_user_id
+                        owner_name = (
+                            _platform_username_for_user_id(state, owner_id)
+                            or str((record or {}).get("account_username", ""))
+                            or deleted_by_username
+                        )
+                        downloaded = job_id in downloaded_job_ids
+                        trashed = move_review_item_to_trash(
+                            state.config.log_root,
+                            item,
+                            deleted_by_user_id=deleted_by_user_id,
+                            deleted_by_username=deleted_by_username,
+                            operator_user_id=owner_id,
+                            operator_username=owner_name,
+                            downloaded_before_delete=downloaded,
+                        )
+                        if trashed is not None:
+                            trashed_count += 1
                         deleted_count += 1
-                        if job_id not in downloaded_job_ids:
+                        if not downloaded:
                             deleted_without_download_items.append(item)
                         else:
                             deleted_after_download_items.append(item)
@@ -7512,20 +7692,68 @@ def _make_handler(state: WebAppState):
                 state,
                 "deleted_without_download",
                 deleted_without_download_items,
-                self._current_user(),
+                current_user,
             )
             deleted_after_download_count = _append_review_asset_events(
                 state,
                 "deleted_after_download",
                 deleted_after_download_items,
-                self._current_user(),
+                current_user,
             )
+            trash_payload = self._review_trash_response_payload(purge=False)
             self._send_json(
                 {
                     "ok": True,
                     "deleted_count": deleted_count,
+                    "trashed_count": trashed_count,
+                    "retention_hours": REVIEW_TRASH_RETENTION_HOURS,
+                    "trash_count": trash_payload["count"],
                     "deleted_without_download_count": deleted_without_download_count,
                     "deleted_after_download_count": deleted_after_download_count,
+                    "review": self._review_response_payload(),
+                }
+            )
+
+        def _restore_review_trash_files(self, payload: dict) -> None:
+            raw_trash_ids = payload.get("trashIds", [])
+            if not isinstance(raw_trash_ids, list):
+                self._send_json({"ok": False, "error": "trashIds is required"}, HTTPStatus.BAD_REQUEST)
+                return
+            trash_ids = [str(value).strip() for value in raw_trash_ids if str(value).strip()]
+            if not trash_ids:
+                self._send_json({"ok": False, "error": "trashIds is required"}, HTTPStatus.BAD_REQUEST)
+                return
+            purge_expired_review_trash(state.config.log_root)
+            for trash_id in trash_ids:
+                entry = get_review_trash_entry(state.config.log_root, trash_id)
+                if entry is not None and not self._current_user_can_access_review_trash_entry(entry):
+                    self._send_json({"ok": False, "error": "REVIEW_TRASH_FORBIDDEN"}, HTTPStatus.FORBIDDEN)
+                    return
+            restored_items: list[dict] = []
+            missing_count = 0
+            try:
+                for trash_id in trash_ids:
+                    restored = restore_review_trash_entry(state.config.log_root, trash_id)
+                    if restored is None:
+                        missing_count += 1
+                        continue
+                    item = restored.get("item")
+                    if isinstance(item, dict):
+                        restored_items.append(item)
+                if restored_items:
+                    self._restore_review_manifest_items(restored_items)
+                    _append_review_asset_events(state, "restored", restored_items, self._current_user())
+            except Exception as exc:  # noqa: BLE001
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            trash_payload = self._review_trash_response_payload(purge=False)
+            self._send_json(
+                {
+                    "ok": True,
+                    "restored_count": len(restored_items),
+                    "missing_count": missing_count,
+                    "trash_count": trash_payload["count"],
+                    "trash": trash_payload,
                     "review": self._review_response_payload(),
                 }
             )
