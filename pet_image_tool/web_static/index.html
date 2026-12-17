@@ -15,6 +15,7 @@
     <link rel="stylesheet" href="/static/styles.css?v=20261026-picker-height-fix" />
     <link rel="stylesheet" href="/static/review-layout.css?v=20261212-trash-36h" />
     <link rel="stylesheet" href="/static/design-system-ai.css?v=20261207-v2" />
+    <link rel="stylesheet" href="/static/selling-points.css?v=20261215-sp-v4" />
   </head>
   <body>
     <main class="app-shell logged-out auth-checking">
@@ -68,6 +69,7 @@
           <button id="openArkKeyConfig" class="key-config-button" type="button">配置密钥</button>
         </div>
         <nav class="tabs" aria-label="主导航">
+          <button class="tab" data-tab="sellingPointsPage">卖点排版</button>
           <button class="tab admin-only" data-tab="modelPage">模特库</button>
           <button class="tab" data-tab="scenePage">场景库</button>
           <button id="openInfoDialog" class="tab" type="button">消耗管理</button>
@@ -282,6 +284,128 @@
             <p id="sceneLibraryNotice" class="scene-library-notice" role="status" aria-live="polite" hidden></p>
             <div id="scenePresets" class="scene-groups"></div>
         </section>
+      </section>
+
+      <section id="sellingPointsPage" class="page" aria-label="卖点排版">
+        <div class="sp-shell">
+          <aside class="sp-card sp-sidebar">
+            <div class="sp-block">
+              <div class="sp-label-row">
+                <span class="sp-label">原图</span>
+                <button id="spChangeImageBtn" type="button" class="sp-text-btn" hidden>更换</button>
+              </div>
+              <input id="spFileInput" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+              <div id="spDropzone" class="sp-dropzone" role="button" tabindex="0" aria-label="上传原图">
+                <div id="spDropzoneEmpty" class="sp-dropzone-empty">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+                  <span><strong>上传原图</strong> · 锁定主体不修改</span>
+                </div>
+                <div id="spUploadPreview" class="sp-upload-preview" hidden>
+                  <img id="spUploadThumb" src="" alt="原图" />
+                  <div class="sp-upload-meta">
+                    <strong id="spUploadName">-</strong>
+                    <span id="spUploadDims">-</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="sp-block">
+              <div class="sp-label-row">
+                <span class="sp-label">卖点文案</span>
+                <button id="spToggleTrBtn" type="button" class="sp-text-btn">译文微调</button>
+              </div>
+              <textarea id="spRawChinese" class="sp-textarea" placeholder="每行一条：第1行标题，第2行副标，其余为卖点"></textarea>
+              <div class="sp-lang-row">
+                <div id="spLangChecks" class="sp-lang-checks"></div>
+                <div class="sp-tr-actions">
+                  <button id="spSelectAllLangsBtn" type="button" class="ghost">三语</button>
+                  <button id="spTranslateBtn" type="button" class="ghost">DeepSeek 翻译</button>
+                </div>
+              </div>
+              <div id="spTrEditor" class="sp-tr-editor" hidden>
+                <div id="spTrTabs" class="sp-tr-tabs" role="tablist">
+                  <button type="button" class="sp-tr-tab is-active" data-sp-tr-tab="ru">俄语 RU</button>
+                  <button type="button" class="sp-tr-tab" data-sp-tr-tab="en">英语 EN</button>
+                  <button type="button" class="sp-tr-tab" data-sp-tr-tab="es">西语 ES</button>
+                </div>
+                <div class="sp-tr-fields">
+                  <input id="spTrTitle" type="text" placeholder="主标题" />
+                  <input id="spTrSubtitle" type="text" placeholder="副标题（可选）" />
+                  <textarea id="spTrBullets" placeholder="卖点条（每行一条）"></textarea>
+                </div>
+              </div>
+            </div>
+
+            <div class="sp-block">
+              <div class="sp-label-row">
+                <span class="sp-label">比例</span>
+                <span class="sp-meta-inline">Ozon 推荐 3:4</span>
+              </div>
+              <div id="spRatioGroup" class="sp-segmented" role="group" aria-label="出图比例">
+                <button type="button" class="sp-seg-btn is-active" data-sp-ratio="3:4">3:4 竖图</button>
+                <button type="button" class="sp-seg-btn" data-sp-ratio="1:1">1:1 方图</button>
+                <button type="button" class="sp-seg-btn" data-sp-ratio="4:3">4:3 横图</button>
+              </div>
+            </div>
+
+            <div class="sp-block">
+              <div class="sp-label-row">
+                <span class="sp-label">风格</span>
+              </div>
+              <div id="spStyleGrid" class="sp-style-grid"></div>
+            </div>
+
+            <div class="sp-block">
+              <div class="sp-label-row">
+                <span class="sp-label">出图方式</span>
+              </div>
+              <div id="spModeRow" class="sp-segmented cols-2" role="group" aria-label="出图模式">
+                <button type="button" class="sp-seg-btn is-active" data-sp-mode="ark">豆包 AI</button>
+                <button type="button" class="sp-seg-btn" data-sp-mode="precise">零改动排版</button>
+              </div>
+              <div id="spModelRow">
+                <select id="spArkModelSelect" class="sp-model-select" aria-label="豆包模型">
+                  <option value="doubao-seedream-5-5-261028" selected>豆包 Seedream 5.5</option>
+                  <option value="account">账号默认豆包模型</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="sp-submit-block">
+              <button id="spGenerateBtn" type="button" class="primary sp-generate-btn">生成卖点图</button>
+              <div id="spStatusBanner" class="sp-status-banner is-info" role="status" hidden></div>
+            </div>
+          </aside>
+
+          <section class="sp-canvas-col">
+            <div class="sp-card sp-stage">
+              <div class="sp-stage-head">
+                <h3 id="spStageTitle">预览</h3>
+                <div class="sp-stage-actions">
+                  <span id="spConfigWarn" class="sp-warn-chip" hidden></span>
+                  <a id="spZipDownloadLink" class="primary" href="#" hidden style="height:28px;display:inline-flex;align-items:center;padding:0 11px;font-size:12px;text-decoration:none;border-radius:6px;">打包下载 ZIP</a>
+                </div>
+              </div>
+              <div id="spEmptyStage" class="sp-empty-stage">
+                <span>上传原图并输入卖点后在此预览</span>
+              </div>
+              <div id="spSourceStage" class="sp-source-stage" hidden>
+                <img id="spSourceStageImg" src="" alt="原图预览" />
+                <span>已就绪</span>
+              </div>
+              <div id="spResultsGrid" class="sp-results-grid" hidden></div>
+            </div>
+
+            <div id="spHistoryPanel" class="sp-card sp-history-panel" hidden>
+              <div class="sp-stage-head" style="margin-bottom:10px;">
+                <h3>历史记录</h3>
+                <button id="spRefreshHistoryBtn" type="button" class="sp-text-btn">刷新</button>
+              </div>
+              <div id="spHistoryList" class="sp-history-list"></div>
+            </div>
+          </section>
+        </div>
       </section>
 
       </div>
@@ -599,7 +723,23 @@
       </section>
     </div>
 
+    <dialog id="spLightboxDialog" class="sp-lightbox" aria-label="高清预览">
+      <div class="sp-lightbox-shell">
+        <div class="sp-lightbox-bar">
+          <span id="spLightboxTitle">高清预览</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <a id="spLightboxDownload" class="primary" href="#" style="padding:5px 11px;font-size:12px;text-decoration:none;">下载原图</a>
+            <button id="spLightboxClose" type="button" class="ghost" style="padding:5px 11px;font-size:12px;">关闭</button>
+          </div>
+        </div>
+        <div class="sp-lightbox-img-wrap">
+          <img id="spLightboxImg" src="" alt="高清预览" />
+        </div>
+      </div>
+    </dialog>
+
     <script src="/static/app.js?v=20261212-trash-36h"></script>
     <script src="/static/review-layout.js?v=20261212-trash-36h"></script>
+    <script src="/static/selling-points.js?v=20261215-sp-v4"></script>
   </body>
 </html>

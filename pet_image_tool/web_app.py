@@ -65,6 +65,24 @@ from .review_trash import (
     purge_expired_review_trash,
     restore_review_trash_entry,
 )
+from .selling_points import (
+    DEFAULT_ARK_IMAGE_MODEL as SP_DEFAULT_ARK_IMAGE_MODEL,
+    SELLING_POINT_ASPECT_RATIOS,
+    SELLING_POINT_LANGUAGES,
+    SELLING_POINT_STYLE_PRESETS,
+    build_selling_point_zip_bytes,
+    delete_selling_point_task,
+    generate_selling_point_task,
+    list_selling_point_tasks,
+    normalize_aspect_ratio as normalize_sp_aspect_ratio,
+    normalize_language_codes as normalize_sp_languages,
+    normalize_render_mode as normalize_sp_render_mode,
+    normalize_style_id as normalize_sp_style_id,
+    parse_chinese_selling_points,
+    resolve_deepseek_config,
+    resolve_selling_point_file,
+    translate_selling_points,
+)
 from .scene_presets import ScenePresetStore
 from .scene_access import (
     can_permanently_delete_scene,
@@ -5034,6 +5052,26 @@ def _make_handler(state: WebAppState):
                     return
                 self._send_json({"ok": True, "ark_readiness": _ark_readiness_payload(state), "env_path": str(_ark_env_path(state))})
                 return
+            if parsed.path == "/api/selling-points/config":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._selling_points_config()
+                return
+            if parsed.path == "/api/selling-points/history":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._selling_points_history()
+                return
+            if parsed.path == "/api/selling-points/image":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._selling_points_image(parse_qs(parsed.query))
+                return
+            if parsed.path == "/api/selling-points/download":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._selling_points_download(parse_qs(parsed.query))
+                return
             if parsed.path == "/media":
                 if self._reject_unauthenticated_for_account_mode():
                     return
@@ -5139,7 +5177,8 @@ def _make_handler(state: WebAppState):
                 self._upload_product_folder()
                 return
             try:
-                payload = self._read_json()
+                max_json_bytes = 25 * 1024 * 1024 if parsed.path == "/api/selling-points/generate" else 5 * 1024 * 1024
+                payload = self._read_json(max_bytes=max_json_bytes)
             except ValueError as exc:
                 status = HTTPStatus.REQUEST_ENTITY_TOO_LARGE if str(exc) == "payload_too_large" else HTTPStatus.BAD_REQUEST
                 self._send_json({"ok": False, "error": str(exc)}, status)
@@ -5311,6 +5350,21 @@ def _make_handler(state: WebAppState):
                 return
             if parsed.path == "/api/review-regenerate-imagegen":
                 self._export_review_regeneration_imagegen(payload)
+                return
+            if parsed.path == "/api/selling-points/translate":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._selling_points_translate(payload)
+                return
+            if parsed.path == "/api/selling-points/generate":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._selling_points_generate(payload)
+                return
+            if parsed.path == "/api/selling-points/delete":
+                if self._reject_unauthenticated_for_account_mode():
+                    return
+                self._selling_points_delete(payload)
                 return
             self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -7946,14 +8000,233 @@ def _make_handler(state: WebAppState):
                 }
             )
 
-        def _read_json(self) -> dict:
+        def _selling_points_user_and_admin(self) -> tuple[dict | None, bool]:
+            user = self._current_user() if self._account_mode_enabled() else None
+            is_admin = bool((user or {}).get("role") == "admin") if self._account_mode_enabled() else True
+            return user, is_admin
+
+        def _selling_points_ark_credentials(self) -> tuple[str, str]:
+            user = self._current_user() if self._account_mode_enabled() else None
+            if self._account_mode_enabled() and user is not None:
+                api_key = _account_ark_api_key(state, user)
+                endpoint_id = _account_ark_endpoint_id(state, user)
+                prefs = _effective_account_web_ui_preferences(state.config, user)
+                preferred_model = _resolve_generation_model("ark", prefs.get("ark_model") or SP_DEFAULT_ARK_IMAGE_MODEL, endpoint_id)
+                return api_key, preferred_model or SP_DEFAULT_ARK_IMAGE_MODEL
+            api_key = _current_ark_api_key(state)
+            return api_key, SP_DEFAULT_ARK_IMAGE_MODEL
+
+        def _decorate_selling_point_task(self, rec: Mapping[str, object]) -> dict:
+            item = dict(rec)
+            task_id = str(item.get("task_id") or "")
+            source_file = str(item.get("source_file") or "source.jpg")
+            item["source_url"] = f"/api/selling-points/image?taskId={quote(task_id)}&file={quote(source_file)}"
+            item["zip_url"] = f"/api/selling-points/download?taskId={quote(task_id)}"
+            decorated_outputs = []
+            for out in item.get("outputs") or []:
+                if not isinstance(out, Mapping):
+                    continue
+                row = dict(out)
+                fname = str(row.get("file") or "")
+                row["url"] = f"/api/selling-points/image?taskId={quote(task_id)}&file={quote(fname)}"
+                row["download_url"] = f"/api/selling-points/image?taskId={quote(task_id)}&file={quote(fname)}&download=1"
+                decorated_outputs.append(row)
+            item["outputs"] = decorated_outputs
+            return item
+
+        def _selling_points_config(self) -> None:
+            user, is_admin = self._selling_points_user_and_admin()
+            ds = resolve_deepseek_config()
+            ark_key, ark_model = self._selling_points_ark_credentials()
+            history = [
+                self._decorate_selling_point_task(row)
+                for row in list_selling_point_tasks(state.config.output_root, user=user, is_admin=is_admin, limit=24)
+            ]
+            self._send_json(
+                {
+                    "ok": True,
+                    "default_llm": "deepseek",
+                    "deepseek_configured": bool(ds.get("configured")),
+                    "deepseek_model": str(ds.get("model") or "deepseek-chat"),
+                    "default_render_mode": "ark",
+                    "ark_configured": bool(ark_key),
+                    "default_ark_model": ark_model,
+                    "languages": list(SELLING_POINT_LANGUAGES.values()),
+                    "aspect_ratios": [
+                        {"ratio": k, "label": v["label"], "hint": v["hint"], "ark_size": v["ark_size"]}
+                        for k, v in SELLING_POINT_ASPECT_RATIOS.items()
+                    ],
+                    "style_presets": [
+                        {
+                            "id": p["id"],
+                            "name": p["name"],
+                            "subtitle": p["subtitle"],
+                            "description": p["description"],
+                            "swatches": p["swatches"],
+                        }
+                        for p in SELLING_POINT_STYLE_PRESETS
+                    ],
+                    "history": history,
+                }
+            )
+
+        def _selling_points_history(self) -> None:
+            user, is_admin = self._selling_points_user_and_admin()
+            history = [
+                self._decorate_selling_point_task(row)
+                for row in list_selling_point_tasks(state.config.output_root, user=user, is_admin=is_admin, limit=30)
+            ]
+            self._send_json({"ok": True, "history": history})
+
+        def _selling_points_translate(self, payload: dict) -> None:
+            if not isinstance(payload, dict):
+                self._send_json({"ok": False, "error": "提交内容无效"}, HTTPStatus.BAD_REQUEST)
+                return
+            source = parse_chinese_selling_points(
+                raw_text=str(payload.get("rawText") or ""),
+                title=str(payload.get("title") or ""),
+                subtitle=str(payload.get("subtitle") or ""),
+                bullets=payload.get("bullets") if isinstance(payload.get("bullets"), list) else None,
+            )
+            langs = normalize_sp_languages(payload.get("languages") or ["ru", "en", "es"])
+            llm_provider = str(payload.get("llmProvider") or "deepseek").strip().lower()
+            ark_key, _ = self._selling_points_ark_credentials()
+            try:
+                result = translate_selling_points(
+                    source=source,
+                    target_languages=langs,
+                    llm_provider=llm_provider,
+                    ark_api_key=ark_key,
+                )
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            except RuntimeError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_GATEWAY)
+                return
+            self._send_json({"ok": True, "source": source, **result})
+
+        def _selling_points_generate(self, payload: dict) -> None:
+            if not isinstance(payload, dict):
+                self._send_json({"ok": False, "error": "提交内容无效"}, HTTPStatus.BAD_REQUEST)
+                return
+            user, _ = self._selling_points_user_and_admin()
+            ark_key, default_ark_model = self._selling_points_ark_credentials()
+            requested_model = str(payload.get("arkModel") or "").strip()
+            if requested_model in {"", "default", "account"}:
+                effective_model = default_ark_model
+            else:
+                effective_model = requested_model
+            source = parse_chinese_selling_points(
+                raw_text=str(payload.get("rawText") or ""),
+                title=str(payload.get("title") or ""),
+                subtitle=str(payload.get("subtitle") or ""),
+                bullets=payload.get("bullets") if isinstance(payload.get("bullets"), list) else None,
+            )
+            translations = payload.get("translations") if isinstance(payload.get("translations"), dict) else {}
+            langs = normalize_sp_languages(payload.get("languages") or ["ru"])
+            ratio = normalize_sp_aspect_ratio(payload.get("aspectRatio") or "3:4")
+            style_id = normalize_sp_style_id(payload.get("styleId") or "ozon_card")
+            render_mode = normalize_sp_render_mode(payload.get("renderMode") or "ark")
+            source_image_data = str(payload.get("sourceImageData") or "").strip()
+            source_filename = str(payload.get("sourceFilename") or "source.jpg").strip()
+            if not source_image_data:
+                self._send_json({"ok": False, "error": "请先上传原素材图片"}, HTTPStatus.BAD_REQUEST)
+                return
+            try:
+                record = generate_selling_point_task(
+                    output_root=state.config.output_root,
+                    user=user,
+                    source_image_data=source_image_data,
+                    source_filename=source_filename,
+                    chinese_source=source,
+                    translations=translations,
+                    languages=langs,
+                    aspect_ratio=ratio,
+                    style_id=style_id,
+                    render_mode=render_mode,
+                    ark_api_key=ark_key,
+                    ark_model=effective_model,
+                )
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            except RuntimeError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_GATEWAY)
+                return
+            self._send_json({"ok": True, "task": self._decorate_selling_point_task(record)})
+
+        def _selling_points_image(self, query: dict[str, list[str]]) -> None:
+            user, is_admin = self._selling_points_user_and_admin()
+            task_id = str(query.get("taskId", [""])[0]).strip()
+            filename = str(query.get("file", [""])[0]).strip()
+            path = resolve_selling_point_file(
+                state.config.output_root,
+                task_id=task_id,
+                filename=filename,
+                user=user,
+                is_admin=is_admin,
+            )
+            if path is None:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            as_download = str(query.get("download", [""])[0]).strip() == "1"
+            data = path.read_bytes()
+            ctype = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "private, max-age=3600")
+            if as_download:
+                self.send_header("Content-Disposition", f'attachment; filename="{quote(path.name)}"')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _selling_points_download(self, query: dict[str, list[str]]) -> None:
+            user, is_admin = self._selling_points_user_and_admin()
+            task_id = str(query.get("taskId", [""])[0]).strip()
+            packed = build_selling_point_zip_bytes(
+                state.config.output_root,
+                task_id=task_id,
+                user=user,
+                is_admin=is_admin,
+            )
+            if packed is None:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            zip_name, data = packed
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f'attachment; filename="{quote(zip_name)}"')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _selling_points_delete(self, payload: dict) -> None:
+            user, is_admin = self._selling_points_user_and_admin()
+            task_id = str((payload or {}).get("taskId") or "").strip()
+            if not task_id:
+                self._send_json({"ok": False, "error": "缺少 taskId"}, HTTPStatus.BAD_REQUEST)
+                return
+            deleted = delete_selling_point_task(
+                state.config.output_root,
+                task_id=task_id,
+                user=user,
+                is_admin=is_admin,
+            )
+            if not deleted:
+                self._send_json({"ok": False, "error": "任务不存在或无权删除"}, HTTPStatus.NOT_FOUND)
+                return
+            self._send_json({"ok": True, "deleted": task_id})
+
+        def _read_json(self, *, max_bytes: int = 5 * 1024 * 1024) -> dict:
             try:
                 length = int(self.headers.get("content-length", "0"))
             except ValueError as exc:
                 raise ValueError("invalid_content_length") from exc
             if length < 0:
                 raise ValueError("invalid_content_length")
-            if length > 5 * 1024 * 1024:
+            if length > max_bytes:
                 raise ValueError("payload_too_large")
             if length == 0:
                 return {}
