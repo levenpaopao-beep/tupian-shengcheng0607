@@ -79,6 +79,7 @@ from .selling_points import (
     normalize_render_mode as normalize_sp_render_mode,
     normalize_style_id as normalize_sp_style_id,
     parse_chinese_selling_points,
+    read_selling_point_billing_events,
     resolve_deepseek_config,
     resolve_selling_point_file,
     translate_selling_points,
@@ -118,6 +119,8 @@ LOGIN_FAILURE_LIMIT = 5
 LOGIN_LOCK_SECONDS = 10 * 60
 OPERATOR_ACCOUNT_ADMIN_ROLES = {"admin", "administrator", "管理员"}
 TEMPORARY_FILE_RETENTION_DAYS = 7
+IMAGEGEN_ACCOUNT_QUOTA_LIMIT = 50
+IMAGEGEN_RETENTION_DAYS = 7
 REVIEW_ASSET_EVENTS_FILENAME = "review_asset_events.jsonl"
 CONSUMPTION_SETTINGS_FILENAME = "consumption_settings.json"
 DEFAULT_IMAGE_UNIT_PRICE_CENTS = 22
@@ -1310,6 +1313,180 @@ def _imagegen_billing_records(state: WebAppState) -> list[dict]:
     return records
 
 
+def _local_date_iso(raw_ts: object) -> str:
+    text = str(raw_ts or "").strip()
+    if not text:
+        return ""
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone()
+        return dt.isoformat(timespec="seconds")
+    except ValueError:
+        return text
+
+
+def _selling_points_billing_records(state: WebAppState) -> list[dict]:
+    events = read_selling_point_billing_events(state.config.log_root)
+    grouped: dict[str, dict] = {}
+    seen_task_ids: set[str] = set()
+
+    for event in events:
+        task_id = str(event.get("task_id") or "").strip()
+        if not task_id:
+            continue
+        seen_task_ids.add(task_id)
+        owner_user_id = event.get("owner_user_id")
+        try:
+            parsed_user_id = int(owner_user_id) if owner_user_id is not None and str(owner_user_id).strip() != "" else None
+        except (TypeError, ValueError):
+            parsed_user_id = None
+        username = str(event.get("owner_username") or "").strip()
+        model_name = str(event.get("model") or SP_DEFAULT_ARK_IMAGE_MODEL)
+        created_at = _local_date_iso(event.get("recorded_at") or event.get("created_at") or "")
+        record = grouped.setdefault(
+            task_id,
+            {
+                "task_id": task_id,
+                "created_at": _local_date_iso(event.get("created_at") or created_at),
+                "billing_user_id": parsed_user_id,
+                "user_id": parsed_user_id,
+                "account_username": username,
+                "provider": str(event.get("provider") or "ark"),
+                "generation_model": model_name,
+                "source_type": "selling_points",
+                "success_output_count": 0,
+                "billing_rows": [],
+            },
+        )
+        confirmed_images = max(int(event.get("confirmed_images") or 0), 0)
+        risk_images = max(int(event.get("risk_images") or 0), 0)
+        record["success_output_count"] = int(record["success_output_count"]) + confirmed_images
+        record["billing_rows"].append(
+            {
+                "product_name": str(event.get("product_name") or f"卖点图 · {event.get('style_name') or '卖点图'}"),
+                "size": str(event.get("output_size") or ""),
+                "output_width": event.get("output_width"),
+                "output_height": event.get("output_height"),
+                "view": str(event.get("lang") or ""),
+                "scene_id": str(event.get("style_id") or ""),
+                "provider_billing": {
+                    "provider": str(event.get("provider") or "ark"),
+                    "model": model_name,
+                    "input_images": int(event.get("input_images") if event.get("input_images") is not None else 1),
+                    "output_size": str(event.get("output_size") or ""),
+                    "status": str(event.get("status") or "confirmed"),
+                    "request_id": str(event.get("request_id") or ""),
+                    "http_status": event.get("http_status"),
+                    "confirmed_images": confirmed_images,
+                    "risk_images": risk_images,
+                    "error": str(event.get("error") or ""),
+                    "recorded_at": created_at,
+                },
+            }
+        )
+
+    sp_root = state.config.output_root / "selling_points"
+    if sp_root.is_dir():
+        for meta_path in sp_root.glob("*/*/task.json"):
+            try:
+                task_rec = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(task_rec, dict):
+                continue
+            task_id = str(task_rec.get("task_id") or "").strip()
+            if not task_id or task_id in seen_task_ids:
+                continue
+            render_mode = str(task_rec.get("render_mode") or "").strip().lower()
+            if render_mode not in {"ark", "hybrid"}:
+                continue
+            seen_task_ids.add(task_id)
+            owner_user_id = task_rec.get("owner_user_id")
+            try:
+                parsed_user_id = int(owner_user_id) if owner_user_id is not None and str(owner_user_id).strip() != "" else None
+            except (TypeError, ValueError):
+                parsed_user_id = None
+            username = str(task_rec.get("owner_username") or "").strip()
+            style_name = str(task_rec.get("style_name") or task_rec.get("style_id") or "卖点图")
+            style_id = str(task_rec.get("style_id") or "")
+            created_at = _local_date_iso(task_rec.get("created_at") or "")
+            ratio = str(task_rec.get("aspect_ratio") or "3:4")
+            ratio_cfg = SELLING_POINT_ASPECT_RATIOS.get(ratio) or SELLING_POINT_ASPECT_RATIOS["3:4"]
+            outputs = [item for item in (task_rec.get("outputs") or []) if isinstance(item, dict)]
+            billing_rows: list[dict] = []
+            if render_mode == "ark":
+                for out in outputs:
+                    if str(out.get("engine") or "ark") != "ark":
+                        continue
+                    lang = str(out.get("lang") or "").strip()
+                    model_name = str(out.get("model") or task_rec.get("model") or SP_DEFAULT_ARK_IMAGE_MODEL)
+                    billing_rows.append(
+                        {
+                            "product_name": f"卖点图 · {style_name} · {lang.upper()}" if lang else f"卖点图 · {style_name}",
+                            "size": str(ratio_cfg.get("ark_size") or ""),
+                            "output_width": out.get("width"),
+                            "output_height": out.get("height"),
+                            "view": lang,
+                            "scene_id": style_id,
+                            "provider_billing": {
+                                "provider": "ark",
+                                "model": model_name,
+                                "input_images": 1,
+                                "output_size": str(ratio_cfg.get("ark_size") or ""),
+                                "status": "confirmed",
+                                "request_id": str(out.get("request_id") or ""),
+                                "confirmed_images": 1,
+                                "risk_images": 0,
+                                "error": "",
+                                "recorded_at": created_at,
+                            },
+                        }
+                    )
+            elif render_mode == "hybrid" and outputs:
+                raw_model = str(task_rec.get("model") or SP_DEFAULT_ARK_IMAGE_MODEL).removesuffix("+precise")
+                billing_rows.append(
+                    {
+                        "product_name": f"卖点图 · {style_name} · 扩图底图",
+                        "size": str(ratio_cfg.get("outpaint_size") or ratio_cfg.get("ark_size") or ""),
+                        "view": "outpaint",
+                        "scene_id": style_id,
+                        "provider_billing": {
+                            "provider": "ark",
+                            "model": raw_model,
+                            "input_images": 1,
+                            "output_size": str(ratio_cfg.get("outpaint_size") or ratio_cfg.get("ark_size") or ""),
+                            "status": "confirmed",
+                            "request_id": str(outputs[0].get("request_id") or ""),
+                            "confirmed_images": 1,
+                            "risk_images": 0,
+                            "error": "",
+                            "recorded_at": created_at,
+                        },
+                    }
+                )
+            if not billing_rows:
+                continue
+            grouped[task_id] = {
+                "task_id": task_id,
+                "created_at": created_at,
+                "billing_user_id": parsed_user_id,
+                "user_id": parsed_user_id,
+                "account_username": username,
+                "provider": "ark",
+                "generation_model": str(task_rec.get("model") or SP_DEFAULT_ARK_IMAGE_MODEL),
+                "source_type": "selling_points",
+                "success_output_count": len(billing_rows),
+                "billing_rows": billing_rows,
+            }
+
+    return list(grouped.values())
+
+
+def _all_billing_records(state: WebAppState) -> list[dict]:
+    return [*_imagegen_billing_records(state), *_selling_points_billing_records(state)]
+
+
 def _load_imagegen_task_records(state: WebAppState, scope: str = "today") -> list[dict]:
     task_dir = _imagegen_task_dir(state.config)
     if not task_dir.exists():
@@ -1839,6 +2016,7 @@ def _provider_cost_dashboard(
     end_date: datetime.date | None,
     visible_user_ids: set[int] | None = None,
     provider: str = "all",
+    strict_visible_only: bool = False,
 ) -> dict:
     raw_provider = str(provider or "all").strip().lower()
     if raw_provider == "all":
@@ -1908,6 +2086,9 @@ def _provider_cost_dashboard(
         rec_provider = str(record.get("provider") or "ark")
         rec_provider_label = "OpenAI 官方" if rec_provider == "openai_official" else "OpenAI" if rec_provider == "openai" else "豆包"
         user_id = _imagegen_task_billing_user_id(record)
+        if strict_visible_only and visible_user_ids is not None:
+            if user_id is None or user_id not in visible_user_ids:
+                continue
         if user_id is None:
             user_id = 0
             username = "未归属"
@@ -1941,8 +2122,12 @@ def _provider_cost_dashboard(
             },
         )
         day = daily.setdefault(request_date, {"date": request_date, "confirmed_cents": 0, "risk_cents": 0, "historical_cents": 0})
-        package_path = Path(str(record.get("package_path", ""))).expanduser()
-        package_rows = _read_jsonl(package_path) if package_path.exists() else []
+        inline_rows = record.get("billing_rows")
+        if isinstance(inline_rows, list):
+            package_rows = inline_rows
+        else:
+            package_path = Path(str(record.get("package_path", ""))).expanduser()
+            package_rows = _read_jsonl(package_path) if package_path.exists() else []
         has_provider_ledger = any(isinstance(row.get("provider_billing"), dict) for row in package_rows)
         if not has_provider_ledger:
             status = record.get("status") if isinstance(record.get("status"), dict) else {}
@@ -4719,6 +4904,7 @@ def _make_handler(state: WebAppState):
                 payload["review_asset_summary"] = self._review_asset_summary_for_current_user()
                 payload["review_trash_count"] = self._review_trash_response_payload(purge=False)["count"]
                 payload["review_trash_retention_hours"] = REVIEW_TRASH_RETENTION_HOURS
+                payload["imagegen_quota"] = self._account_imagegen_quota(user)
                 if user is not None:
                     payload["preferences"] = _load_account_web_ui_preferences(state.config, user)
                     payload["account"] = self._public_user(user)
@@ -4773,6 +4959,7 @@ def _make_handler(state: WebAppState):
                     {
                         "ok": True,
                         "tasks": self._visible_imagegen_tasks(records),
+                        "imagegen_quota": self._account_imagegen_quota(self._current_user()),
                     }
                 )
                 return
@@ -4813,7 +5000,12 @@ def _make_handler(state: WebAppState):
                 query = parse_qs(parsed.query)
                 start_date = _parse_date_filter(str(query.get("startDate", [""])[0]))
                 end_date = _parse_date_filter(str(query.get("endDate", [""])[0]))
-                records = self._visible_imagegen_tasks(_imagegen_billing_records(state))
+                user = self._current_user()
+                all_records = _all_billing_records(state)
+                if self._account_mode_enabled() and user is not None and user.get("role") != "admin":
+                    records = [record for record in all_records if _imagegen_task_billing_user_id(record) == int(user["id"])]
+                else:
+                    records = self._visible_imagegen_tasks(all_records)
                 rows = _operator_daily_consumption_summary(
                     state,
                     records,
@@ -4836,8 +5028,9 @@ def _make_handler(state: WebAppState):
                     self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                     return
                 user = self._current_user()
-                raw_records = _imagegen_billing_records(state)
-                if self._account_mode_enabled() and user is not None and user.get("role") != "admin":
+                raw_records = _all_billing_records(state)
+                is_non_admin = bool(self._account_mode_enabled() and user is not None and user.get("role") != "admin")
+                if is_non_admin:
                     records = [record for record in raw_records if _imagegen_task_billing_user_id(record) == int(user["id"])]
                 else:
                     records = self._visible_imagegen_tasks(raw_records)
@@ -4848,6 +5041,7 @@ def _make_handler(state: WebAppState):
                     end_date=end_date,
                     visible_user_ids=self._visible_account_ids_for_current_user(),
                     provider=provider,
+                    strict_visible_only=is_non_admin,
                 )
                 self._send_json({"ok": True, **dashboard})
                 return
@@ -7076,7 +7270,42 @@ def _make_handler(state: WebAppState):
                 }
             )
 
+        def _account_imagegen_quota(self, user: Mapping[str, object] | None) -> dict:
+            records = _imagegen_task_records(state, scope="history")
+            active = [r for r in records if not r.get("hidden_from_task_list")]
+            if self._account_mode_enabled() and user is not None:
+                uid = user.get("id")
+                uname = str(user.get("username") or "").strip()
+                count = sum(
+                    1
+                    for r in active
+                    if (uid is not None and r.get("account_user_id") == uid)
+                    or (uname and str(r.get("account_username") or "").strip() == uname)
+                )
+            else:
+                count = len(active)
+            limit = int(os.environ.get("PET_IMAGE_QUOTA_LIMIT", IMAGEGEN_ACCOUNT_QUOTA_LIMIT))
+            return {
+                "count": count,
+                "limit": limit,
+                "retention_days": IMAGEGEN_RETENTION_DAYS,
+                "reached": count >= limit,
+            }
+
         def _export_imagegen_batch(self, payload: dict) -> None:
+            current_user = self._current_user()
+            quota = self._account_imagegen_quota(current_user)
+            if quota["reached"]:
+                self._send_json(
+                    {
+                        "ok": False,
+                        "code": "IMAGEGEN_QUOTA_REACHED",
+                        "quota": quota,
+                        "error": f"当前作品已达上限（{quota['limit']}组），请马上下载之前的作品，然后删除；要出新品请先删掉旧作品。",
+                    },
+                    HTTPStatus.CONFLICT,
+                )
+                return
             scenes = [str(scene) for scene in payload.get("scenes", []) if str(scene).strip()]
             if self._reject_forbidden_scenes(scenes):
                 return
@@ -7450,10 +7679,26 @@ def _make_handler(state: WebAppState):
 
         def _delete_imagegen_task(self, payload: dict) -> None:
             user = self._current_user()
-            if self._account_mode_enabled() and (user is None or user.get("role") != "admin"):
-                self._send_json({"ok": False, "error": "IMAGEGEN_TASK_DELETE_ADMIN_ONLY"}, HTTPStatus.FORBIDDEN)
-                return
             task_id = str(payload.get("taskId", ""))
+            if self._account_mode_enabled():
+                if user is None:
+                    self._send_json({"ok": False, "error": "login_required"}, HTTPStatus.UNAUTHORIZED)
+                    return
+                if user.get("role") != "admin":
+                    task_path = _imagegen_task_dir(state.config) / f"{task_id.strip()}.json"
+                    is_owner = False
+                    if task_path.is_file():
+                        try:
+                            rec = json.loads(task_path.read_text(encoding="utf-8"))
+                            is_owner = (
+                                (user.get("id") is not None and rec.get("account_user_id") == user.get("id"))
+                                or (str(user.get("username") or "").strip() and rec.get("account_username") == user.get("username"))
+                            )
+                        except (OSError, ValueError):
+                            is_owner = False
+                    if not is_owner:
+                        self._send_json({"ok": False, "error": "IMAGEGEN_TASK_DELETE_ADMIN_ONLY"}, HTTPStatus.FORBIDDEN)
+                        return
             if self._reject_forbidden_imagegen_task_id(task_id):
                 return
             try:
@@ -7461,7 +7706,14 @@ def _make_handler(state: WebAppState):
             except Exception as exc:  # noqa: BLE001
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
-            self._send_json({"ok": True, **result, "tasks": self._visible_imagegen_tasks()})
+            self._send_json(
+                {
+                    "ok": True,
+                    **result,
+                    "tasks": self._visible_imagegen_tasks(),
+                    "imagegen_quota": self._account_imagegen_quota(user),
+                }
+            )
 
         def _import_imagegen_batch(self, payload: dict) -> None:
             package_path = self._package_path_from_payload(payload)
@@ -8063,6 +8315,12 @@ def _make_handler(state: WebAppState):
                             "subtitle": p["subtitle"],
                             "description": p["description"],
                             "swatches": p["swatches"],
+                            "layout_side": str(p.get("layout_side") or "right"),
+                            "supports_badges": bool(p.get("supports_badges")),
+                            "default_badge_size": str(p.get("default_badge_size") or ""),
+                            "default_badge_highlight": str(p.get("default_badge_highlight") or ""),
+                            "sample_cn": str(p.get("sample_cn") or ""),
+                            "sample_translations": p.get("sample_translations") or {},
                         }
                         for p in SELLING_POINT_STYLE_PRESETS
                     ],
@@ -8124,10 +8382,23 @@ def _make_handler(state: WebAppState):
                 bullets=payload.get("bullets") if isinstance(payload.get("bullets"), list) else None,
             )
             translations = payload.get("translations") if isinstance(payload.get("translations"), dict) else {}
+            badge_size = str(payload.get("badgeSize") or "").strip()
+            badge_highlight = str(payload.get("badgeHighlight") or "").strip()
+            if badge_size or badge_highlight:
+                enriched_translations: dict[str, dict] = {}
+                for k, v in translations.items():
+                    entry = dict(v) if isinstance(v, dict) else {}
+                    if badge_size and not entry.get("badge_size"):
+                        entry["badge_size"] = badge_size
+                    if badge_highlight and not entry.get("badge_highlight"):
+                        entry["badge_highlight"] = badge_highlight
+                    enriched_translations[k] = entry
+                translations = enriched_translations
             langs = normalize_sp_languages(payload.get("languages") or ["ru"])
             ratio = normalize_sp_aspect_ratio(payload.get("aspectRatio") or "3:4")
-            style_id = normalize_sp_style_id(payload.get("styleId") or "ozon_card")
+            style_id = normalize_sp_style_id(payload.get("styleId") or "ozon_right_clean")
             render_mode = normalize_sp_render_mode(payload.get("renderMode") or "ark")
+            auto_expand = payload.get("autoExpand", True) is not False
             source_image_data = str(payload.get("sourceImageData") or "").strip()
             source_filename = str(payload.get("sourceFilename") or "source.jpg").strip()
             if not source_image_data:
@@ -8145,8 +8416,10 @@ def _make_handler(state: WebAppState):
                     aspect_ratio=ratio,
                     style_id=style_id,
                     render_mode=render_mode,
+                    auto_expand=auto_expand,
                     ark_api_key=ark_key,
                     ark_model=effective_model,
+                    billing_log_root=state.config.log_root,
                 )
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, HTTPStatus.BAD_REQUEST)

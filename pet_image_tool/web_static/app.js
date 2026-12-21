@@ -401,6 +401,10 @@ async function boot() {
   updateReviewTrashCount(payload.review_trash_count ?? 0, payload.review_trash_retention_hours);
   updateReviewAssetSummary(payload.review_asset_summary);
   updateImagegenTasks(payload.imagegen_tasks || []);
+  if (payload.imagegen_quota) {
+    state.imagegenQuota = payload.imagegen_quota;
+    renderImagegenQuotaBanner();
+  }
   window.setTimeout(() => refreshInitialHistory().catch(() => {}), 800);
   renderProductionReadiness();
   if (isAdminAccount()) {
@@ -2572,6 +2576,12 @@ async function exportBatchImagegenJobs() {
       if (!productGroups.has(root)) productGroups.set(root, []);
       productGroups.get(root).push(product.name);
     });
+    if (state.imagegenQuota && state.imagegenQuota.reached) {
+      const msg = `当前作品已达上限（${state.imagegenQuota.limit}组），请马上下载之前的作品，然后删除；要出新品请先删掉旧作品。`;
+      window.alert(msg);
+      renderProductionReadiness(msg, "error");
+      return;
+    }
     renderImagegenProgress({
       total: 0,
       output_exists: 0,
@@ -2899,6 +2909,10 @@ async function openOutputDirectory(event) {
 async function refreshImagegenTasks(options = {}) {
   const payload = await requestJson("/api/imagegen-tasks");
   updateImagegenTasks(payload.tasks || []);
+  if (payload.imagegen_quota) {
+    state.imagegenQuota = payload.imagegen_quota;
+    renderImagegenQuotaBanner();
+  }
   refreshReviewAssetSummary().catch(() => {});
   if (!options.silent && state.currentPackagePath) {
     const task = allLoadedTasks().find((item) => taskPackageRef(item) === state.currentPackagePath);
@@ -3364,15 +3378,46 @@ async function deleteImagegenTask(taskId, packagePath) {
     body: JSON.stringify({ taskId }),
   });
   updateImagegenTasks(payload.tasks || []);
+  if (payload.imagegen_quota) {
+    state.imagegenQuota = payload.imagegen_quota;
+    renderImagegenQuotaBanner();
+  }
   if (packagePath && state.currentPackagePath === packagePath) {
     state.currentPackagePath = taskPackageRef(state.imagegenTasks[0] || {});
     state.imagegenPending = false;
     state.lastImagegenStatus = null;
+    if (state.imagegenQuota && state.imagegenQuota.reached) {
+      const msg = `当前作品已达上限（${state.imagegenQuota.limit}组），请马上下载之前的作品，然后删除；要出新品请先删掉旧作品。`;
+      window.alert(msg);
+      renderProductionReadiness(msg, "error");
+      return;
+    }
     renderImagegenProgress({ total: 0, output_exists: 0, imported: 0, pending_import: 0, missing_outputs: 0 });
     if (els.batchSummary) els.batchSummary.textContent = "已删除任务记录，清单和已生成图片保留。";
   }
   els.summary.textContent = "已删除任务记录，清单和已生成图片保留。";
   els.summary.classList.add("visible");
+}
+
+function renderImagegenQuotaBanner() {
+  const q = state.imagegenQuota;
+  if (!q) return;
+  let badge = document.getElementById("imagegenQuotaBadge");
+  if (!badge) {
+    const anchor = els.imagegenTaskList?.parentElement || els.batchSummary?.parentElement;
+    if (!anchor) return;
+    badge = document.createElement("div");
+    badge.id = "imagegenQuotaBadge";
+    badge.style.cssText = "margin:6px 0;padding:6px 10px;border-radius:6px;font-size:12px;border:1px solid #e5e3df;background:#f6f5f4;color:#37352f;";
+    anchor.insertBefore(badge, anchor.firstChild);
+  }
+  const warn = q.reached;
+  badge.style.borderColor = warn ? "#cf222e" : "#e5e3df";
+  badge.style.background = warn ? "#fff5f5" : "#f6f5f4";
+  badge.style.color = warn ? "#cf222e" : "#37352f";
+  badge.textContent = warn
+    ? `作品空间：${q.count} / ${q.limit} 组（保留${q.retention_days}天）— 已达上限，请马上下载之前的作品然后删除，再出新品`
+    : `作品空间：${q.count} / ${q.limit} 组（一过性作品仅保留${q.retention_days}天，超限请先下载后删除）`;
 }
 
 function formatTaskTime(value) {
