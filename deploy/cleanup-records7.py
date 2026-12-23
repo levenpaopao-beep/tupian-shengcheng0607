@@ -11,12 +11,40 @@ sys.path.insert(0, "/opt/pet-image-tool/current")
 ROOT = Path("/opt/pet-image-tool")
 TASKS_DIR = ROOT / "logs/imagegen_tasks"
 MANIFEST = ROOT / "logs/review_manifest.json"
+REVIEW_TRASH_MANIFEST = ROOT / "logs/review_trash/manifest.json"
 ARCHIVE = ROOT / "logs/imagegen_billing_archive"
 OUTPUTS_ROOT = ROOT / "outputs"
 PREPARED_ROOT = ROOT / "web_prepared_inputs"
 WEB_UPLOADS_ROOT = ROOT / "logs/web_uploads"
 BACKUPS_ROOT = ROOT / "backups"
+CLEANUP_PAUSED_FILES = (
+    BACKUPS_ROOT / "cleanup_paused",
+    ROOT / "logs/cleanup_paused",
+)
 RETENTION_DAYS = 7
+
+
+def _cleanup_pause_reason() -> str | None:
+    for flag_path in CLEANUP_PAUSED_FILES:
+        if not flag_path.exists():
+            continue
+        try:
+            text = flag_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return f"paused_flag_unreadable:{flag_path}"
+        if text:
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    if parsed.get("paused") is False:
+                        continue
+                    reason = str(parsed.get("reason") or "").strip()
+                    if reason:
+                        return reason
+            except ValueError:
+                return text
+        return f"paused_flag:{flag_path}"
+    return None
 
 
 def _parse_date(text):
@@ -45,8 +73,48 @@ def _is_inside(path: Path, parent: Path) -> bool:
         return False
 
 
+def _protected_review_trash_targets(now_ts: float | None = None) -> tuple[set[str], list[Path]]:
+    if not REVIEW_TRASH_MANIFEST.is_file():
+        return set(), []
+    try:
+        payload = json.loads(REVIEW_TRASH_MANIFEST.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set(), []
+    items = payload.get("items", []) if isinstance(payload, dict) else []
+    current_ts = datetime.now().timestamp() if now_ts is None else float(now_ts)
+    protected_task_ids: set[str] = set()
+    protected_output_paths: list[Path] = []
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            expires_ts = float(entry.get("expires_ts", 0) or 0)
+        except (TypeError, ValueError):
+            expires_ts = 0.0
+        trash_path_text = str(entry.get("trash_path", "")).strip()
+        trash_exists = bool(trash_path_text and Path(trash_path_text).expanduser().is_file())
+        if expires_ts <= current_ts and not trash_exists:
+            continue
+        item = entry.get("item") if isinstance(entry.get("item"), dict) else {}
+        for candidate in (entry.get("task_id"), item.get("task_id"), item.get("product_name")):
+            text = str(candidate or "").strip()
+            if text:
+                protected_task_ids.add(text)
+        gen_pkg = str(item.get("generation_package_path") or "").strip()
+        if gen_pkg:
+            stem = Path(gen_pkg).stem.strip()
+            if stem:
+                protected_task_ids.add(stem)
+        for out_candidate in (entry.get("original_output_path"), item.get("output_path")):
+            out_text = str(out_candidate or "").strip()
+            if out_text:
+                protected_output_paths.append(Path(out_text).expanduser())
+    return protected_task_ids, protected_output_paths
+
+
 def main():
     cutoff = datetime.now() - timedelta(days=RETENTION_DAYS)
+    protected_task_ids, protected_output_paths = _protected_review_trash_targets()
     records = []
     for p in TASKS_DIR.glob("*.json"):
         if p.name.endswith(".ark_result.json"):
@@ -59,7 +127,23 @@ def main():
         print(json.dumps({"skipped": "active_tasks", "count": len(active)}))
         return
 
-    old = [(p, r) for p, r in records if (_parse_date(r.get("created_at")) or _dated_id(p.name) or datetime.now()) < cutoff]
+    def is_protected_task(p: Path, r: dict) -> bool:
+        task_id = str(r.get("task_id") or p.stem).strip()
+        if task_id in protected_task_ids or p.stem in protected_task_ids:
+            return True
+        out_root = str(r.get("output_root") or "").strip()
+        if out_root:
+            out_p = Path(out_root)
+            if any(_is_inside(orig_p, out_p) for orig_p in protected_output_paths):
+                return True
+        return False
+
+    old = [
+        (p, r)
+        for p, r in records
+        if (_parse_date(r.get("created_at")) or _dated_id(p.name) or datetime.now()) < cutoff
+        and not is_protected_task(p, r)
+    ]
 
     payload = json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.is_file() else {"items": []}
     items = payload.get("items", [])
@@ -73,11 +157,19 @@ def main():
     retained = [x for x in items if not expired(x)]
 
     expired_output_dirs = []
-    for _, r in old:
+    for p, r in old:
+        if is_protected_task(p, r):
+            continue
         out_root = str(r.get("output_root") or "").strip()
         if out_root:
             out_p = Path(out_root)
-            if out_p.exists() and out_p.is_dir() and _is_inside(out_p, OUTPUTS_ROOT) and out_p.resolve() != OUTPUTS_ROOT.resolve():
+            if (
+                out_p.exists()
+                and out_p.is_dir()
+                and _is_inside(out_p, OUTPUTS_ROOT)
+                and out_p.resolve() != OUTPUTS_ROOT.resolve()
+                and not any(_is_inside(orig_p, out_p) for orig_p in protected_output_paths)
+            ):
                 expired_output_dirs.append(out_p)
 
     expired_prepared = [
@@ -93,6 +185,7 @@ def main():
         if d.is_dir() and d.name.startswith("record-retention7-") and datetime.fromtimestamp(d.stat().st_mtime) < cutoff
     ]
 
+    pause_reason = _cleanup_pause_reason()
     summary = {
         "old_batches": len(old),
         "review_removed": len(removed),
@@ -101,17 +194,15 @@ def main():
         "expired_prepared": len(expired_prepared),
         "expired_uploads": len(expired_uploads),
         "expired_backups": len(expired_backups),
+        "cleanup_paused": bool(pause_reason),
     }
     print(json.dumps(summary, ensure_ascii=False), flush=True)
     if "--apply" not in sys.argv:
         return
 
-    for d in expired_backups:
-        shutil.rmtree(d, ignore_errors=True)
-    for d in expired_prepared:
-        shutil.rmtree(d, ignore_errors=True)
-    for f in expired_uploads:
-        f.unlink(missing_ok=True)
+    if pause_reason:
+        print(json.dumps({"skipped": "cleanup_paused", "reason": pause_reason}, ensure_ascii=False), flush=True)
+        return
 
     if not old and not removed:
         return
@@ -175,6 +266,13 @@ def main():
         print("backup", backup)
     finally:
         subprocess.run(["systemctl", "start", "pet-image-tool"], check=True)
+
+    for d in expired_backups:
+        shutil.rmtree(d, ignore_errors=True)
+    for d in expired_prepared:
+        shutil.rmtree(d, ignore_errors=True)
+    for f in expired_uploads:
+        f.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

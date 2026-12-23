@@ -243,6 +243,31 @@ def _non_colliding_restore_path(target: Path) -> Path:
     return parent / f"{stem}-恢复-{uuid.uuid4().hex[:6]}{suffix}"
 
 
+def _touch_restored_path(target: Path) -> None:
+    if target.is_dir():
+        for root_dir, dirs, files in os.walk(target):
+            root_path = Path(root_dir)
+            for name in files:
+                try:
+                    os.utime(root_path / name, None)
+                except OSError:
+                    pass
+            for name in dirs:
+                try:
+                    os.utime(root_path / name, None)
+                except OSError:
+                    pass
+        try:
+            os.utime(target, None)
+        except OSError:
+            pass
+    elif target.exists():
+        try:
+            os.utime(target, None)
+        except OSError:
+            pass
+
+
 def restore_review_trash_entry(
     log_root: Path,
     trash_id: str,
@@ -273,6 +298,7 @@ def restore_review_trash_entry(
         original_path.parent.mkdir(parents=True, exist_ok=True)
         destination = _non_colliding_restore_path(original_path)
         shutil.move(str(trash_path), str(destination))
+        _touch_restored_path(destination)
         entries.pop(match_index)
         _save_manifest_unlocked(log_root, entries)
 

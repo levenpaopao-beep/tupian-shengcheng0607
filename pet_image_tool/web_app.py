@@ -1015,8 +1015,124 @@ def _remove_empty_parents(path: Path, stop_at: Path) -> int:
     return deleted
 
 
+def _protected_review_trash_targets(log_root: Path, *, now_ts: float | None = None) -> tuple[set[str], list[Path]]:
+    current_ts = time.time() if now_ts is None else float(now_ts)
+    protected_task_ids: set[str] = set()
+    protected_output_paths: list[Path] = []
+    for entry in list_review_trash_entries(log_root, purge=False):
+        try:
+            expires_ts = float(entry.get("expires_ts", 0) or 0)
+        except (TypeError, ValueError):
+            expires_ts = 0.0
+        trash_path_text = str(entry.get("trash_path", "")).strip()
+        trash_exists = bool(trash_path_text and Path(trash_path_text).expanduser().is_file())
+        if expires_ts <= current_ts and not trash_exists:
+            continue
+        item = entry.get("item") if isinstance(entry.get("item"), dict) else {}
+        for candidate in (entry.get("task_id"), item.get("task_id"), item.get("product_name")):
+            text = str(candidate or "").strip()
+            if text:
+                protected_task_ids.add(text)
+        gen_pkg = str(item.get("generation_package_path") or "").strip()
+        if gen_pkg:
+            stem = Path(gen_pkg).stem.strip()
+            if stem:
+                protected_task_ids.add(stem)
+        for out_candidate in (entry.get("original_output_path"), item.get("output_path")):
+            out_text = str(out_candidate or "").strip()
+            if out_text:
+                protected_output_paths.append(Path(out_text).expanduser())
+    return protected_task_ids, protected_output_paths
+
+
+def _cleanup_expired_task_and_review_residuals(
+    config: AppConfig,
+    *,
+    cutoff: float,
+    protected_task_ids: set[str],
+    protected_output_paths: list[Path],
+) -> tuple[int, int]:
+    deleted_tasks = 0
+    removed_review_items = 0
+
+    task_dir = _imagegen_task_dir(config)
+    if task_dir.exists() and task_dir.is_dir():
+        for task_path in sorted(task_dir.glob("*.json")):
+            if task_path.name.endswith(".ark_result.json"):
+                continue
+            try:
+                stat = task_path.stat()
+                if stat.st_mtime >= cutoff:
+                    continue
+                record = json.loads(task_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            if isinstance(record.get("status"), dict) and record["status"].get("backend_running"):
+                continue
+            task_id = str(record.get("task_id") or task_path.stem).strip()
+            if task_id in protected_task_ids or task_path.stem in protected_task_ids:
+                continue
+            out_root_text = str(record.get("output_root") or "").strip()
+            if out_root_text:
+                out_root = Path(out_root_text).expanduser()
+                if any(_is_path_inside(orig_p, out_root) for orig_p in protected_output_paths):
+                    continue
+            for sidecar in (task_path, task_path.with_suffix(".jsonl"), task_path.with_suffix(".ark_result.json")):
+                try:
+                    if sidecar.exists():
+                        sidecar.unlink()
+                except OSError:
+                    pass
+            deleted_tasks += 1
+
+    manifest_path = config.log_root / "review_manifest.json"
+    if manifest_path.is_file():
+        try:
+            payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("items"), list):
+            retained: list[dict] = []
+            for item in payload["items"]:
+                if not isinstance(item, dict):
+                    continue
+                out_text = str(item.get("output_path") or "").strip()
+                item_task_id = str(item.get("task_id") or "").strip()
+                gen_pkg = str(item.get("generation_package_path") or "").strip()
+                gen_stem = Path(gen_pkg).stem.strip() if gen_pkg else ""
+                is_protected = (
+                    (item_task_id and item_task_id in protected_task_ids)
+                    or (gen_stem and gen_stem in protected_task_ids)
+                )
+                if not is_protected and out_text:
+                    out_path = Path(out_text).expanduser()
+                    if any(_is_path_inside(out_path, p) or _is_path_inside(p, out_path) for p in protected_output_paths):
+                        is_protected = True
+                    elif not out_path.exists():
+                        removed_review_items += 1
+                        continue
+                retained.append(item)
+            if removed_review_items > 0:
+                payload["items"] = retained
+                payload["summary"] = PipelineService._review_summary(retained)
+                _write_json_file_atomic(manifest_path, payload)
+
+    return deleted_tasks, removed_review_items
+
+
 def cleanup_temporary_user_files(config: AppConfig, *, now: float | None = None, retention_days: int = TEMPORARY_FILE_RETENTION_DAYS) -> dict:
-    cutoff = (now if now is not None else time.time()) - retention_days * 24 * 60 * 60
+    now_ts = now if now is not None else time.time()
+    cutoff = now_ts - retention_days * 24 * 60 * 60
+    selling_points_root = (config.output_root / "selling_points").resolve()
+    protected_task_ids, protected_output_paths = _protected_review_trash_targets(config.log_root, now_ts=now_ts)
+
+    def is_protected_path(path: Path) -> bool:
+        if _is_path_inside(path, selling_points_root):
+            return True
+        return any(_is_path_inside(path, p) or _is_path_inside(p, path) for p in protected_output_paths)
+
     roots = [_product_uploads_root(config), _account_output_base_root(config)]
     deleted_files = 0
     deleted_dirs = 0
@@ -1024,6 +1140,8 @@ def cleanup_temporary_user_files(config: AppConfig, *, now: float | None = None,
         if not root.exists():
             continue
         for path in sorted(root.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+            if is_protected_path(path):
+                continue
             if path.is_file() and path.stat().st_mtime < cutoff:
                 try:
                     path.unlink()
@@ -1032,13 +1150,28 @@ def cleanup_temporary_user_files(config: AppConfig, *, now: float | None = None,
                 deleted_files += 1
                 deleted_dirs += _remove_empty_parents(path.parent, root)
         for path in sorted([item for item in root.rglob("*") if item.is_dir()], key=lambda item: len(item.parts), reverse=True):
+            if is_protected_path(path):
+                continue
             try:
                 if path.stat().st_mtime < cutoff:
                     path.rmdir()
                     deleted_dirs += 1
             except OSError:
                 continue
-    return {"deleted_files": deleted_files, "deleted_dirs": deleted_dirs, "retention_days": retention_days}
+
+    deleted_tasks, removed_review_items = _cleanup_expired_task_and_review_residuals(
+        config,
+        cutoff=cutoff,
+        protected_task_ids=protected_task_ids,
+        protected_output_paths=protected_output_paths,
+    )
+    return {
+        "deleted_files": deleted_files,
+        "deleted_dirs": deleted_dirs,
+        "deleted_tasks": deleted_tasks,
+        "removed_review_items": removed_review_items,
+        "retention_days": retention_days,
+    }
 
 
 def _safe_relative_upload_path(raw_path: str, product_name: str, fallback_name: str) -> Path | None:
@@ -3311,7 +3444,12 @@ def _review_approved_download_zip_path(state: WebAppState, review: dict, job_ids
     return zip_path
 
 
-def _start_review_trash_cleanup_loop(log_root: Path, interval_seconds: int = 1800) -> Thread:
+def _start_review_trash_cleanup_loop(
+    log_root: Path,
+    interval_seconds: int = 1800,
+    *,
+    config: AppConfig | None = None,
+) -> Thread:
     def _loop() -> None:
         while True:
             time.sleep(max(60, int(interval_seconds)))
@@ -3319,6 +3457,11 @@ def _start_review_trash_cleanup_loop(log_root: Path, interval_seconds: int = 180
                 purge_expired_review_trash(log_root)
             except Exception:  # noqa: BLE001
                 pass
+            if config is not None:
+                try:
+                    cleanup_temporary_user_files(config)
+                except Exception:  # noqa: BLE001
+                    pass
 
     thread = Thread(target=_loop, name="review-trash-cleanup", daemon=True)
     thread.start()
@@ -3335,7 +3478,7 @@ def launch_web_app(config_path: Path, host: str = "127.0.0.1", port: int = 8765)
     state = WebAppState(config=config, config_path=config_path, platform_store=_initial_platform_store_from_env())
     handler = _make_handler(state)
     _resume_interrupted_ark_tasks(state)
-    _start_review_trash_cleanup_loop(config.log_root)
+    _start_review_trash_cleanup_loop(config.log_root, config=config)
     server = ThreadingHTTPServer((host, port), handler)
     print(f"Web UI running at http://{host}:{port}")
     server.serve_forever()
@@ -6832,7 +6975,7 @@ def _make_handler(state: WebAppState):
 
         def _admin_accounts_payload_for_user(self, admin_user_id: int) -> list[dict]:
             if hasattr(_platform_store(state), "execute"):
-                return self._admin_accounts_payload()
+                return self._admin_accounts_payload(admin_user_id=admin_user_id)
             store = _platform_store(state)
             accounts = AccountService(store)
             visible = [account for account in self._admin_accounts_payload() if accounts.can_manage_account(admin_user_id, int(account["id"]))]
@@ -7271,8 +7414,26 @@ def _make_handler(state: WebAppState):
             )
 
         def _account_imagegen_quota(self, user: Mapping[str, object] | None) -> dict:
-            records = _imagegen_task_records(state, scope="history")
-            active = [r for r in records if not r.get("hidden_from_task_list")]
+            task_dir = _imagegen_task_dir(state.config)
+            active: list[dict] = []
+            if task_dir.exists() and task_dir.is_dir():
+                for path in task_dir.glob("*.json"):
+                    if path.name.endswith(".ark_result.json"):
+                        continue
+                    try:
+                        record = json.loads(path.read_text(encoding="utf-8"))
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    if not str(record.get("task_id", "")).strip() or not str(record.get("package_path", "")).strip():
+                        continue
+                    if bool(record.get("hidden_from_task_list")):
+                        continue
+                    package_path = Path(str(record.get("package_path", ""))).expanduser()
+                    if not package_path.exists() or not package_path.is_file():
+                        continue
+                    active.append(record)
             if self._account_mode_enabled() and user is not None:
                 uid = user.get("id")
                 uname = str(user.get("username") or "").strip()
@@ -7292,19 +7453,31 @@ def _make_handler(state: WebAppState):
                 "reached": count >= limit,
             }
 
+        def _reject_if_imagegen_quota_reached(
+            self,
+            user: Mapping[str, object] | None,
+            *,
+            cleanup_path: Path | None = None,
+        ) -> bool:
+            quota = self._account_imagegen_quota(user)
+            if not quota["reached"]:
+                return False
+            if cleanup_path is not None:
+                cleanup_path.unlink(missing_ok=True)
+            self._send_json(
+                {
+                    "ok": False,
+                    "code": "IMAGEGEN_QUOTA_REACHED",
+                    "quota": quota,
+                    "error": f"当前作品已达上限（{quota['limit']}组），请马上下载之前的作品，然后删除；要出新品请先删掉旧作品。",
+                },
+                HTTPStatus.CONFLICT,
+            )
+            return True
+
         def _export_imagegen_batch(self, payload: dict) -> None:
             current_user = self._current_user()
-            quota = self._account_imagegen_quota(current_user)
-            if quota["reached"]:
-                self._send_json(
-                    {
-                        "ok": False,
-                        "code": "IMAGEGEN_QUOTA_REACHED",
-                        "quota": quota,
-                        "error": f"当前作品已达上限（{quota['limit']}组），请马上下载之前的作品，然后删除；要出新品请先删掉旧作品。",
-                    },
-                    HTTPStatus.CONFLICT,
-                )
+            if self._reject_if_imagegen_quota_reached(current_user):
                 return
             scenes = [str(scene) for scene in payload.get("scenes", []) if str(scene).strip()]
             if self._reject_forbidden_scenes(scenes):
@@ -7375,6 +7548,8 @@ def _make_handler(state: WebAppState):
                     )
                     return
                 with state.generation_submit_lock:
+                    if self._reject_if_imagegen_quota_reached(current_user, cleanup_path=package_path):
+                        return
                     duplicate = _recent_duplicate_generation(
                         state,
                         package_path,
@@ -8131,6 +8306,9 @@ def _make_handler(state: WebAppState):
             )
 
         def _export_review_regeneration_imagegen(self, payload: dict) -> None:
+            current_user = self._current_user()
+            if self._reject_if_imagegen_quota_reached(current_user):
+                return
             engine = "ark"
             provider = self._generation_provider(payload)
             provider_connection = self._generation_connection(provider)
@@ -8190,6 +8368,8 @@ def _make_handler(state: WebAppState):
                     return
                 provider_model = self._generation_model(payload, provider)
                 with state.generation_submit_lock:
+                    if self._reject_if_imagegen_quota_reached(current_user, cleanup_path=package_path):
+                        return
                     duplicate = _recent_duplicate_generation(
                         state,
                         package_path,
@@ -8404,6 +8584,9 @@ def _make_handler(state: WebAppState):
             if not source_image_data:
                 self._send_json({"ok": False, "error": "请先上传原素材图片"}, HTTPStatus.BAD_REQUEST)
                 return
+            with state.generation_submit_lock:
+                if self._reject_if_imagegen_quota_reached(user):
+                    return
             try:
                 record = generate_selling_point_task(
                     output_root=state.config.output_root,
