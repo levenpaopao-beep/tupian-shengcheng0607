@@ -15,9 +15,11 @@
     selectedLangs: new Set(["ru"]),
     activeEditLang: "ru",
     aspectRatio: "3:4",
-    styleId: "ozon_card",
+    styleId: "ozon_right_clean",
     renderMode: "ark",
     arkModel: "doubao-seedream-5-5-261028",
+    lastTranslatedRawText: "",
+    manualTranslationDirty: false,
     translations: {
       ru: { title: "", subtitle: "", bullets: [] },
       en: { title: "", subtitle: "", bullets: [] },
@@ -39,6 +41,10 @@
     uploadDims: q("#spUploadDims"),
     changeImageBtn: q("#spChangeImageBtn"),
     rawChinese: q("#spRawChinese"),
+    badgeInputsRow: q("#spBadgeInputsRow"),
+    badgeSize: q("#spBadgeSize"),
+    badgeHighlight: q("#spBadgeHighlight"),
+    fillSampleBtn: q("#spFillSampleBtn"),
     translateBtn: q("#spTranslateBtn"),
     selectAllLangsBtn: q("#spSelectAllLangsBtn"),
     langChecks: q("#spLangChecks"),
@@ -50,7 +56,7 @@
     trBullets: q("#spTrBullets"),
     ratioGroup: q("#spRatioGroup"),
     styleGrid: q("#spStyleGrid"),
-    modeRow: q("#spModeRow"),
+    modeHint: q("#spModeHint"),
     modelRow: q("#spModelRow"),
     arkModelSelect: q("#spArkModelSelect"),
     generateBtn: q("#spGenerateBtn"),
@@ -164,8 +170,46 @@
       btn.addEventListener("click", () => {
         spState.styleId = btn.dataset.spStyle;
         renderStylePresets();
+        syncBadgeInputsVisibility();
       });
     });
+    syncBadgeInputsVisibility();
+  }
+
+  function currentPreset() {
+    return (spState.config?.style_presets || []).find((p) => p.id === spState.styleId) || null;
+  }
+
+  function syncBadgeInputsVisibility() {
+    const preset = currentPreset();
+    if (!el.badgeInputsRow) return;
+    const show = Boolean(preset?.supports_badges);
+    el.badgeInputsRow.hidden = !show;
+  }
+
+  function fillTemplateSample() {
+    const preset = currentPreset();
+    if (!preset) return;
+    if (el.rawChinese && preset.sample_cn) {
+      el.rawChinese.value = preset.sample_cn;
+    }
+    const trMap = preset.sample_translations || {};
+    for (const code of ["ru", "en", "es"]) {
+      if (trMap[code]) {
+        spState.translations[code] = {
+          title: trMap[code].title || "",
+          subtitle: trMap[code].subtitle || "",
+          bullets: [...(trMap[code].bullets || [])],
+        };
+      }
+    }
+    if (el.badgeSize) el.badgeSize.value = preset.default_badge_size || "";
+    if (el.badgeHighlight) el.badgeHighlight.value = preset.default_badge_highlight || "";
+    spState.lastTranslatedRawText = (el.rawChinese?.value || "").trim();
+    spState.manualTranslationDirty = false;
+    renderActiveLangInputs();
+    if (el.trEditor) el.trEditor.hidden = false;
+    setStatus(`已填入「${preset.name}」示例文案与三语译文，可直接使用或微调后生成（零费用）。`, "info");
   }
 
   function renderRatios() {
@@ -176,12 +220,12 @@
   }
 
   function renderModes() {
-    if (!el.modeRow) return;
-    el.modeRow.querySelectorAll("[data-sp-mode]").forEach((btn) => {
-      btn.classList.toggle("is-active", btn.dataset.spMode === spState.renderMode);
-    });
+    spState.renderMode = "ark";
     if (el.modelRow) {
-      el.modelRow.hidden = spState.renderMode !== "ark";
+      el.modelRow.hidden = false;
+    }
+    if (el.modeHint) {
+      el.modeHint.textContent = "豆包高审美（Seedream 5.5 经济高清档，原价 ¥0.18 / 9折约 ¥0.16/张）";
     }
   }
 
@@ -238,7 +282,8 @@
     if (el.sourceStage) el.sourceStage.hidden = true;
     if (el.resultsGrid) el.resultsGrid.hidden = false;
     if (el.stageTitle) {
-      el.stageTitle.textContent = `${task.style_name || ""} · ${task.aspect_ratio || "3:4"} · ${task.render_mode === "ark" ? "豆包 AI 融合" : "零改动精准排版"}`;
+      const modeText = task.render_mode === "ark" ? "豆包整图" : (task.render_mode === "hybrid" ? "AI实景扩图+大字" : "免费精准大字");
+      el.stageTitle.textContent = `${task.style_name || ""} · ${task.aspect_ratio || "3:4"} · ${modeText}`;
     }
     if (el.zipDownloadLink) {
       el.zipDownloadLink.hidden = false;
@@ -321,7 +366,10 @@
         if (!rec) return;
         const src = rec.chinese_source || {};
         const lines = [src.title, src.subtitle, ...(src.bullets || [])].filter(Boolean);
-        if (el.rawChinese) el.rawChinese.value = lines.join("\n");
+        const joined = lines.join("\n").trim();
+        if (el.rawChinese) el.rawChinese.value = joined;
+        spState.lastTranslatedRawText = joined;
+        spState.manualTranslationDirty = false;
         for (const code of ["ru", "en", "es"]) {
           if (rec.translations?.[code]) {
             spState.translations[code] = {
@@ -462,6 +510,8 @@
           spState.translations[code] = data.translations[code];
         }
       }
+      spState.lastTranslatedRawText = rawText;
+      spState.manualTranslationDirty = false;
       renderActiveLangInputs();
       if (el.trEditor) el.trEditor.hidden = false;
       setStatus("翻译完成，可微调译文或直接生成。", "success");
@@ -482,6 +532,10 @@
       return;
     }
     const langs = [...spState.selectedLangs];
+    const rawTextNow = (el.rawChinese?.value || "").trim();
+    const chineseChangedSinceTranslate = Boolean(
+      rawTextNow && spState.lastTranslatedRawText && rawTextNow !== spState.lastTranslatedRawText && !spState.manualTranslationDirty
+    );
     const missing = langs.filter((code) => {
       const tr = spState.translations[code] || {};
       return !tr.title && !tr.subtitle && !(tr.bullets || []).length;
@@ -492,14 +546,19 @@
     const oldBtnText = el.generateBtn.textContent;
 
     try {
-      // Auto-translate via DeepSeek if user clicked Generate directly after typing Chinese
-      if (missing.length > 0) {
-        const rawText = (el.rawChinese?.value || "").trim();
+      // Auto-translate via DeepSeek if target language is empty OR Chinese source changed after last translation
+      if (missing.length > 0 || chineseChangedSinceTranslate) {
+        const rawText = rawTextNow;
         if (!rawText) {
           throw new Error("请先输入中文卖点并翻译，或直接填写目标语言文案。");
         }
         el.generateBtn.textContent = "DeepSeek 翻译中...";
-        setStatus("检测到目标语言文案为空，正在先用 DeepSeek 自动翻译...", "info");
+        setStatus(
+          chineseChangedSinceTranslate
+            ? "检测到中文卖点已修改，正在用 DeepSeek 自动更新译文..."
+            : "检测到目标语言文案为空，正在先用 DeepSeek 自动翻译...",
+          "info"
+        );
         const trResp = await fetch("/api/selling-points/translate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -510,18 +569,20 @@
         for (const code of ["ru", "en", "es"]) {
           if (trData.translations?.[code]) spState.translations[code] = trData.translations[code];
         }
+        spState.lastTranslatedRawText = rawText;
+        spState.manualTranslationDirty = false;
         renderActiveLangInputs();
       }
 
-      const modeLabel = spState.renderMode === "ark" ? "豆包 AI 出图中" : "精准排版出图中";
+      const modeLabel = "豆包高审美出图中";
       el.generateBtn.textContent = `${modeLabel}（共 ${langs.length} 张）...`;
       setStatus(
-        spState.renderMode === "ark"
-          ? `正在调用豆包出图（${langs.map((l) => l.toUpperCase()).join(" / ")}，${spState.aspectRatio}），单张约 20~35 秒，请稍候...`
-          : "正在进行零改动精准排版...",
+        `正在调用豆包出图（${langs.map((l) => l.toUpperCase()).join(" / ")}，${spState.aspectRatio}），单张约 20~35 秒，请稍候...`,
         "info"
       );
 
+      const preset = currentPreset();
+      const badgesEnabled = Boolean(preset?.supports_badges) && !el.badgeInputsRow?.hidden;
       const resp = await fetch("/api/selling-points/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -530,10 +591,12 @@
           sourceFilename: spState.sourceFilename,
           rawText: (el.rawChinese?.value || "").trim(),
           translations: spState.translations,
+          badgeSize: badgesEnabled ? (el.badgeSize?.value || "").trim() : "",
+          badgeHighlight: badgesEnabled ? (el.badgeHighlight?.value || "").trim() : "",
           languages: langs,
           aspectRatio: spState.aspectRatio,
           styleId: spState.styleId,
-          renderMode: spState.renderMode,
+          renderMode: "ark",
           arkModel: el.arkModelSelect?.value || "doubao-seedream-5-5-261028",
         }),
       });
@@ -583,6 +646,7 @@
     if (file) handleFileSelected(file);
   });
 
+  el.fillSampleBtn?.addEventListener("click", fillTemplateSample);
   el.translateBtn?.addEventListener("click", runTranslate);
   el.toggleTrBtn?.addEventListener("click", () => {
     if (el.trEditor) el.trEditor.hidden = !el.trEditor.hidden;
@@ -599,20 +663,16 @@
     });
   });
   [el.trTitle, el.trSubtitle, el.trBullets].forEach((input) => {
-    input?.addEventListener("input", syncActiveLangFromInputs);
+    input?.addEventListener("input", () => {
+      spState.manualTranslationDirty = true;
+      syncActiveLangFromInputs();
+    });
   });
 
   el.ratioGroup?.querySelectorAll("[data-sp-ratio]").forEach((btn) => {
     btn.addEventListener("click", () => {
       spState.aspectRatio = btn.dataset.spRatio;
       renderRatios();
-    });
-  });
-
-  el.modeRow?.querySelectorAll("[data-sp-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      spState.renderMode = btn.dataset.spMode;
-      renderModes();
     });
   });
 

@@ -161,6 +161,30 @@
   text-decoration: underline;
 }
 
+.sp-label-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sp-badge-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.sp-badge-inputs[hidden] {
+  display: none !important;
+}
+
+.sp-badge-inputs input {
+  width: 100%;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+  border-radius: 6px !important;
+}
+
 /* 文案输入 + 语言行 */
 .sp-textarea {
   width: 100%;
@@ -363,6 +387,13 @@
   padding: 0 8px;
   font-size: 12px;
   border-radius: 7px !important;
+}
+
+.sp-mode-hint {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #6b7280;
 }
 
 /* 底部主操作 */

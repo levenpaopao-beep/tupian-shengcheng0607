@@ -15,7 +15,7 @@
     <link rel="stylesheet" href="/static/styles.css?v=20261026-picker-height-fix" />
     <link rel="stylesheet" href="/static/review-layout.css?v=20261212-trash-36h" />
     <link rel="stylesheet" href="/static/design-system-ai.css?v=20261207-v2" />
-    <link rel="stylesheet" href="/static/selling-points.css?v=20261215-sp-v4" />
+    <link rel="stylesheet" href="/static/selling-points.css?v=20261219-ozon-v9" />
   </head>
   <body>
     <main class="app-shell logged-out auth-checking">
@@ -313,9 +313,16 @@
             <div class="sp-block">
               <div class="sp-label-row">
                 <span class="sp-label">卖点文案</span>
-                <button id="spToggleTrBtn" type="button" class="sp-text-btn">译文微调</button>
+                <div class="sp-label-actions">
+                  <button id="spFillSampleBtn" type="button" class="sp-text-btn">填入模板示例</button>
+                  <button id="spToggleTrBtn" type="button" class="sp-text-btn">译文微调</button>
+                </div>
               </div>
               <textarea id="spRawChinese" class="sp-textarea" placeholder="每行一条：第1行标题，第2行副标，其余为卖点"></textarea>
+              <div id="spBadgeInputsRow" class="sp-badge-inputs" hidden>
+                <input id="spBadgeSize" type="text" placeholder="尺码标（如 XS-XL）" />
+                <input id="spBadgeHighlight" type="text" placeholder="亮标（如 До -20°）" />
+              </div>
               <div class="sp-lang-row">
                 <div id="spLangChecks" class="sp-lang-checks"></div>
                 <div class="sp-tr-actions">
@@ -358,18 +365,15 @@
 
             <div class="sp-block">
               <div class="sp-label-row">
-                <span class="sp-label">出图方式</span>
-              </div>
-              <div id="spModeRow" class="sp-segmented cols-2" role="group" aria-label="出图模式">
-                <button type="button" class="sp-seg-btn is-active" data-sp-mode="ark">豆包 AI</button>
-                <button type="button" class="sp-seg-btn" data-sp-mode="precise">零改动排版</button>
+                <span class="sp-label">出图模型</span>
               </div>
               <div id="spModelRow">
-                <select id="spArkModelSelect" class="sp-model-select" aria-label="豆包模型">
+                <select id="spArkModelSelect" class="sp-model-select" aria-label="豆包模型" style="margin-top:0;">
                   <option value="doubao-seedream-5-5-261028" selected>豆包 Seedream 5.5</option>
                   <option value="account">账号默认豆包模型</option>
                 </select>
               </div>
+              <div id="spModeHint" class="sp-mode-hint">豆包高审美（Seedream 5.5 经济高清档，原价 ¥0.18 / 9折约 ¥0.16/张）</div>
             </div>
 
             <div class="sp-submit-block">
@@ -740,6 +744,6 @@
 
     <script src="/static/app.js?v=20261212-trash-36h"></script>
     <script src="/static/review-layout.js?v=20261212-trash-36h"></script>
-    <script src="/static/selling-points.js?v=20261215-sp-v4"></script>
+    <script src="/static/selling-points.js?v=20261219-sp-billing-v1"></script>
   </body>
 </html>
