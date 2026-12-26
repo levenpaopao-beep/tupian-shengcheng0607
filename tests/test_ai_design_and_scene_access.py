@@ -146,6 +146,23 @@ class SceneAccessAndSecurityTests(unittest.TestCase):
         self.assertIn("body #reviewTrashDialog{z-index:1350;}", review_css)
         self.assertIn(".review-delete-danger-btn{background:#dc2626!important;", review_css)
 
+    def test_product_folder_dropzone_and_batch_upload(self):
+        static_dir = ROOT / "pet_image_tool" / "web_static"
+        app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+        review_css = (static_dir / "review-layout.css").read_text(encoding="utf-8")
+
+        self.assertIn("function ensureProductUploadDropzone()", app_js)
+        self.assertIn("function normalizeProductUploadFiles(", app_js)
+        self.assertIn("function planProductUploadBatches(", app_js)
+        self.assertIn("async function extractDroppedProductEntries(", app_js)
+        self.assertIn("state.uploadingProductFolders", app_js)
+        self.assertIn("PRODUCT_UPLOAD_BATCH_MAX_BYTES = 20 * 1024 * 1024", app_js)
+        self.assertIn("PRODUCT_UPLOAD_BATCH_MAX_FILES = 30", app_js)
+        self.assertIn("#workspaceShell.review-first .product-upload-dropzone{", review_css)
+        self.assertIn("var(--ai-primary-soft)", review_css)
+        self.assertIn("var(--ai-control-border)", review_css)
+        self.assertNotIn("<p", app_js.split("function ensureProductUploadDropzone()", 1)[1].split("async function uploadProductFolder", 1)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -54,6 +54,7 @@ const state = {
   scenePickerRendered: false,
   modelPresetsRendered: false,
   scenePresetsRendered: false,
+  uploadingProductFolders: false,
 };
 
 const DEFAULT_ARK_IMAGE_MODEL = "doubao-seedream-5-0-260128";
@@ -192,6 +193,8 @@ const els = {
   uploadProductFolderButton: document.getElementById("uploadProductFolderButton"),
   deleteSelectedProductFoldersButton: document.getElementById("deleteSelectedProductFoldersButton"),
   productUploadStatus: document.getElementById("productUploadStatus"),
+  productUploadDropzone: document.getElementById("productUploadDropzone"),
+  productUploadProgress: document.getElementById("productUploadProgress"),
   chooseProductRoot: document.getElementById("chooseProductRoot"),
   scanButton: document.getElementById("scanButton"),
   aiScanButton: document.getElementById("aiScanButton"),
@@ -1503,62 +1506,415 @@ function productSelectionKey(product) {
   return String(product?.selection_key || product?.name || "");
 }
 
-async function uploadProductFolder() {
-  const files = Array.from(els.productFolderUploadInput?.files || []);
-  if (!files.length) return;
-  const uploadPaths = files.map((file) => String(file.webkitRelativePath || file.name || "").replace(/\\/g, "/").split("/").filter(Boolean));
-  const topFolders = new Set(uploadPaths.map((parts) => parts[0]).filter(Boolean));
-  const secondFolders = new Set(uploadPaths.filter((parts) => parts.length >= 3).map((parts) => parts[1]).filter(Boolean));
-  const shouldStripParentFolder = topFolders.size === 1 && secondFolders.size > 1;
-  const uploadedProductNames = new Set();
-  const productName =
-    (shouldStripParentFolder ? "批量上传" : uploadPaths[0]?.[0]) ||
-    "未命名产品";
-  const formData = new FormData();
-  formData.append("productName", productName);
-  files.forEach((file, index) => {
-    const fieldName = `file${index}`;
-    const parts = uploadPaths[index] || [file.name];
-    const relativeParts = shouldStripParentFolder && parts.length > 1 ? parts.slice(1) : parts;
-    if (relativeParts[0]) uploadedProductNames.add(relativeParts[0]);
-    formData.append(fieldName, file, file.name);
-    formData.append(`relative_${fieldName}`, relativeParts.join("/") || `${productName}/${file.name}`);
+const PRODUCT_UPLOAD_IMAGE_EXTENSIONS = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"]);
+const PRODUCT_UPLOAD_IGNORED_FILENAMES = new Set(["thumbs.db", "desktop.ini"]);
+const PRODUCT_UPLOAD_BATCH_MAX_BYTES = 20 * 1024 * 1024;
+const PRODUCT_UPLOAD_BATCH_MAX_FILES = 30;
+
+function isSupportedProductImagePath(rawPath) {
+  const parts = String(rawPath || "")
+    .replace(/\\/g, "/")
+    .split("/")
+    .filter((part) => part && part !== "." && part !== "..");
+  if (!parts.length) return false;
+  for (const part of parts) {
+    if (part.startsWith(".")) return false;
+    if (part.toUpperCase() === "__MACOSX") return false;
+  }
+  const filename = parts[parts.length - 1];
+  if (PRODUCT_UPLOAD_IGNORED_FILENAMES.has(filename.toLowerCase())) return false;
+  const dotIndex = filename.lastIndexOf(".");
+  if (dotIndex <= 0) return false;
+  const ext = filename.slice(dotIndex).toLowerCase();
+  return PRODUCT_UPLOAD_IMAGE_EXTENSIONS.has(ext);
+}
+
+function buildLooseProductFolderName(now = new Date()) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `散图上传-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+}
+
+function normalizeProductUploadFiles(entries, options = {}) {
+  const looseFolderName = String(options.looseFolderName || "").trim() || buildLooseProductFolderName();
+  const folderEntries = [];
+  const looseEntries = [];
+  let skippedCount = 0;
+
+  for (const entry of entries || []) {
+    const file = entry?.file || entry;
+    const rawPath = String(entry?.relativePath || file?.webkitRelativePath || file?.name || "").trim();
+    if (!isSupportedProductImagePath(rawPath)) {
+      skippedCount += 1;
+      continue;
+    }
+    const parts = rawPath
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter((part) => part && part !== "." && part !== "..");
+    if (!parts.length) {
+      skippedCount += 1;
+      continue;
+    }
+    if (parts.length === 1) {
+      looseEntries.push({ file, parts });
+    } else {
+      folderEntries.push({ file, parts });
+    }
+  }
+
+  const topFolders = new Set(folderEntries.map((item) => item.parts[0]).filter(Boolean));
+  const secondFolders = new Set(folderEntries.filter((item) => item.parts.length >= 3).map((item) => item.parts[1]).filter(Boolean));
+  const hasDirectTopFiles = folderEntries.some((item) => item.parts.length === 2);
+  const shouldStripParentFolder = topFolders.size === 1 && secondFolders.size > 1 && !hasDirectTopFiles;
+
+  const items = [];
+  const productNameSet = new Set();
+
+  for (const item of folderEntries) {
+    const relativeParts = shouldStripParentFolder && item.parts.length > 1 ? item.parts.slice(1) : item.parts;
+    const productName = relativeParts[0] || "未命名产品";
+    productNameSet.add(productName);
+    items.push({
+      file: item.file,
+      productName,
+      relativePath: relativeParts.join("/"),
+    });
+  }
+
+  for (const item of looseEntries) {
+    productNameSet.add(looseFolderName);
+    items.push({
+      file: item.file,
+      productName: looseFolderName,
+      relativePath: `${looseFolderName}/${item.parts[0]}`,
+    });
+  }
+
+  return {
+    items,
+    productNames: Array.from(productNameSet),
+    skippedCount,
+  };
+}
+
+function planProductUploadBatches(items, options = {}) {
+  const maxBytes = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : PRODUCT_UPLOAD_BATCH_MAX_BYTES;
+  const maxFiles = Number(options.maxFiles) > 0 ? Number(options.maxFiles) : PRODUCT_UPLOAD_BATCH_MAX_FILES;
+  const grouped = new Map();
+
+  for (const item of items || []) {
+    const productName = String(item?.productName || "未命名产品");
+    if (!grouped.has(productName)) grouped.set(productName, []);
+    grouped.get(productName).push(item);
+  }
+
+  const batches = [];
+  for (const [productName, groupItems] of grouped.entries()) {
+    const folderBatches = [];
+    let current = [];
+    let currentBytes = 0;
+
+    for (const item of groupItems) {
+      const fileSize = Math.max(0, Number(item?.file?.size || 0));
+      const exceedsLimits =
+        current.length > 0 && (current.length >= maxFiles || currentBytes + fileSize > maxBytes);
+      if (exceedsLimits) {
+        folderBatches.push({
+          productName,
+          items: current,
+          totalBytes: currentBytes,
+        });
+        current = [];
+        currentBytes = 0;
+      }
+      current.push(item);
+      currentBytes += fileSize;
+    }
+
+    if (current.length > 0) {
+      folderBatches.push({
+        productName,
+        items: current,
+        totalBytes: currentBytes,
+      });
+    }
+
+    const partCount = folderBatches.length;
+    folderBatches.forEach((batch, index) => {
+      batches.push({
+        ...batch,
+        partIndex: index + 1,
+        partCount,
+      });
+    });
+  }
+
+  return batches;
+}
+
+if (typeof globalThis !== "undefined") {
+  globalThis.__productUploadHelpers = {
+    isSupportedProductImagePath,
+    normalizeProductUploadFiles,
+    planProductUploadBatches,
+  };
+}
+
+function readAllDirectoryEntries(directoryEntry) {
+  return new Promise((resolve, reject) => {
+    const reader = directoryEntry.createReader();
+    const collected = [];
+    const readNext = () => {
+      reader.readEntries(
+        (entries) => {
+          if (!entries || !entries.length) {
+            resolve(collected);
+            return;
+          }
+          collected.push(...entries);
+          readNext();
+        },
+        (error) => reject(error)
+      );
+    };
+    readNext();
   });
+}
+
+function readFileEntry(fileEntry) {
+  return new Promise((resolve, reject) => {
+    fileEntry.file(resolve, reject);
+  });
+}
+
+async function collectEntriesFromFileSystemEntry(entry, parentPath = "") {
+  if (!entry) return [];
+  if (entry.isFile) {
+    const file = await readFileEntry(entry);
+    const relativePath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+    return [{ file, relativePath }];
+  }
+  if (entry.isDirectory) {
+    const dirPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+    const children = await readAllDirectoryEntries(entry);
+    const results = [];
+    for (const child of children) {
+      const childEntries = await collectEntriesFromFileSystemEntry(child, dirPath);
+      results.push(...childEntries);
+    }
+    return results;
+  }
+  return [];
+}
+
+async function extractDroppedProductEntries(dataTransfer, initialRootEntries = null) {
+  const rootEntries = Array.isArray(initialRootEntries)
+    ? initialRootEntries
+    : Array.from(dataTransfer?.items || [])
+        .map((item) => (typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null))
+        .filter(Boolean);
+
+  if (rootEntries.length > 0) {
+    const collected = [];
+    for (const rootEntry of rootEntries) {
+      const items = await collectEntriesFromFileSystemEntry(rootEntry, "");
+      collected.push(...items);
+    }
+    if (collected.length > 0) return collected;
+  }
+
+  return Array.from(dataTransfer?.files || []).map((file) => ({
+    file,
+    relativePath: file.webkitRelativePath || file.name,
+  }));
+}
+
+function setProductUploadStatus(message, tone = "") {
+  if (!els.productUploadStatus) return;
+  const text = String(message || "").trim();
+  els.productUploadStatus.textContent = text;
+  els.productUploadStatus.hidden = !text;
+  els.productUploadStatus.className = tone ? `upload-status ${tone}` : "upload-status";
+}
+
+function setProductUploadProgress({ active = false, percent = 0, text = "" } = {}) {
+  const dropzone = els.productUploadDropzone;
+  const progress = els.productUploadProgress;
+  if (dropzone) dropzone.classList.toggle("is-uploading", Boolean(active));
+  if (!progress) return;
+  progress.hidden = !active;
+  const bar = progress.querySelector(".product-upload-progress-bar");
+  const label = progress.querySelector(".product-upload-progress-text");
+  const safePercent = Math.max(0, Math.min(100, Math.round(percent)));
+  if (bar) bar.style.width = `${safePercent}%`;
+  if (label) label.textContent = text;
+}
+
+function ensureProductUploadDropzone() {
+  const panel = document.querySelector(".product-upload-panel");
+  if (!panel) return null;
+
+  let dropzone = document.getElementById("productUploadDropzone");
+  if (!dropzone) {
+    dropzone = document.createElement("div");
+    dropzone.id = "productUploadDropzone";
+    dropzone.className = "product-upload-dropzone";
+    dropzone.setAttribute("role", "button");
+    dropzone.setAttribute("tabindex", "0");
+    dropzone.setAttribute("aria-label", "拖拽或点击上传商品原图文件夹");
+    dropzone.innerHTML = `
+      <div class="product-upload-dropzone-icon" aria-hidden="true">+</div>
+      <div class="product-upload-dropzone-copy">
+        <strong data-upload-title>把单个或多个商品文件夹直接拖到这里上传</strong>
+        <span data-upload-hint>支持一次拖入多个商品文件夹、含多个子文件夹的总文件夹，或直接拖入散图；点击此处也可选择文件夹（云端暂存 7 天）</span>
+      </div>
+      <div id="productUploadProgress" class="product-upload-progress" hidden>
+        <div class="product-upload-progress-track"><div class="product-upload-progress-bar"></div></div>
+        <span class="product-upload-progress-text"></span>
+      </div>
+    `;
+    panel.appendChild(dropzone);
+  }
+
+  let statusEl = document.getElementById("productUploadStatus");
+  if (!statusEl) {
+    statusEl = document.createElement("div");
+    statusEl.id = "productUploadStatus";
+    statusEl.className = "upload-status";
+    statusEl.setAttribute("role", "status");
+    statusEl.setAttribute("aria-live", "polite");
+    statusEl.hidden = true;
+    panel.appendChild(statusEl);
+  }
+
+  els.productUploadDropzone = dropzone;
+  els.productUploadProgress = dropzone.querySelector("#productUploadProgress");
+  els.productUploadStatus = statusEl;
+  return dropzone;
+}
+
+async function uploadProductFolder(sourceEntries = null) {
+  if (state.uploadingProductFolders) {
+    setProductUploadStatus("正在上传中，请稍候...", "");
+    return;
+  }
+
+  const rawEntries = Array.isArray(sourceEntries)
+    ? sourceEntries
+    : Array.from(els.productFolderUploadInput?.files || []).map((file) => ({
+        file,
+        relativePath: file.webkitRelativePath || file.name,
+      }));
+  if (!rawEntries.length) return;
+
+  const { items, productNames, skippedCount } = normalizeProductUploadFiles(rawEntries);
+  if (!items.length) {
+    setProductUploadStatus("未找到可上传的图片文件（支持 JPG/PNG/WEBP 等格式）。", "error");
+    if (els.productFolderUploadInput) els.productFolderUploadInput.value = "";
+    return;
+  }
+
+  const batches = planProductUploadBatches(items);
+  const totalFiles = items.length;
+  const totalFolders = productNames.length;
   const originalText = els.uploadProductFolderButton?.textContent || "";
+
+  state.uploadingProductFolders = true;
   if (els.uploadProductFolderButton) {
     els.uploadProductFolderButton.disabled = true;
     els.uploadProductFolderButton.textContent = "正在上传...";
   }
   if (els.productSelectionSummary) els.productSelectionSummary.textContent = "正在上传到云端暂存区...";
-  if (els.productUploadStatus) {
-    els.productUploadStatus.textContent = "正在上传到云端暂存区...";
-    els.productUploadStatus.className = "upload-status";
-  }
+  setProductUploadStatus(`准备上传 ${totalFolders} 个文件夹、共 ${totalFiles} 张原图...`, "");
+  setProductUploadProgress({
+    active: true,
+    percent: 4,
+    text: `准备上传 ${totalFolders} 个文件夹（0/${totalFiles} 张）...`,
+  });
+
+  let uploadedCount = 0;
+  let lastPayload = null;
+  const succeededFolders = new Set();
+  const failedFolders = new Map();
+
   try {
-    const payload = await requestJson("/api/product-upload", {
-      method: "POST",
-      body: formData,
-    });
-    if (els.productRoot) els.productRoot.value = payload.product_root || "";
-    state.productRoot = payload.product_root || "";
-    const productCount = payload.product_count || uploadedProductNames.size || 1;
-    if (els.productSelectionSummary) {
-      els.productSelectionSummary.textContent = `已上传 ${productCount} 个文件夹、${payload.uploaded_count || files.length} 张，云端暂存 ${payload.retention_days || 7} 天`;
+    for (let index = 0; index < batches.length; index += 1) {
+      const batch = batches[index];
+      const folderOrder = Math.max(1, productNames.indexOf(batch.productName) + 1);
+      const partLabel = batch.partCount > 1 ? `（第 ${batch.partIndex}/${batch.partCount} 批）` : "";
+      const progressText = `正在上传第 ${folderOrder}/${totalFolders} 个文件夹：${batch.productName}${partLabel}（已完成 ${uploadedCount}/${totalFiles} 张）`;
+      setProductUploadStatus(progressText, "");
+      setProductUploadProgress({
+        active: true,
+        percent: Math.max(5, Math.round((uploadedCount / totalFiles) * 100)),
+        text: progressText,
+      });
+
+      const formData = new FormData();
+      formData.append("productName", batch.productName);
+      batch.items.forEach((item, itemIndex) => {
+        const fieldName = `file${itemIndex}`;
+        formData.append(fieldName, item.file, item.file.name);
+        formData.append(`relative_${fieldName}`, item.relativePath);
+      });
+
+      try {
+        const payload = await requestJson("/api/product-upload", {
+          method: "POST",
+          body: formData,
+        });
+        lastPayload = payload;
+        uploadedCount += Number(payload.uploaded_count || batch.items.length);
+        succeededFolders.add(batch.productName);
+      } catch (error) {
+        if (!failedFolders.has(batch.productName)) {
+          failedFolders.set(batch.productName, error?.message || "上传失败");
+        }
+      }
     }
-    if (els.productUploadStatus) {
-      els.productUploadStatus.textContent = `已上传 ${productCount} 个原图文件夹、${payload.uploaded_count || files.length} 张原图，云端暂存 ${payload.retention_days || 7} 天。`;
-      els.productUploadStatus.className = "upload-status success";
+
+    if (lastPayload?.product_root) {
+      if (els.productRoot) els.productRoot.value = lastPayload.product_root;
+      state.productRoot = lastPayload.product_root;
     }
-    await scanProducts();
-    els.summary.textContent = `产品素材已上传到云端暂存区，${payload.retention_days || 7} 天后自动清理。`;
-    els.summary.classList.add("visible");
-  } catch (error) {
-    if (els.productUploadStatus) {
-      els.productUploadStatus.textContent = `上传失败：${error.message}`;
-      els.productUploadStatus.className = "upload-status error";
+
+    const retentionDays = lastPayload?.retention_days || 7;
+    const skippedNote = skippedCount > 0 ? `（已自动忽略 ${skippedCount} 个非图片/系统文件）` : "";
+
+    if (succeededFolders.size > 0) {
+      setProductUploadProgress({
+        active: true,
+        percent: 100,
+        text: `上传完成，正在刷新商品列表...`,
+      });
+      await scanProducts();
     }
-    throw error;
+
+    if (failedFolders.size === 0) {
+      const okSummary = `已上传 ${succeededFolders.size} 个文件夹、${uploadedCount} 张原图，云端暂存 ${retentionDays} 天${skippedNote}`;
+      if (els.productSelectionSummary) els.productSelectionSummary.textContent = okSummary;
+      setProductUploadStatus(`${okSummary}。`, "success");
+      if (els.summary) {
+        els.summary.textContent = `产品素材已上传到云端暂存区，${retentionDays} 天后自动清理。`;
+        els.summary.classList.add("visible");
+      }
+    } else if (succeededFolders.size > 0) {
+      const failedList = Array.from(failedFolders.entries())
+        .map(([name, reason]) => `${name}（${reason}）`)
+        .join("、");
+      const partialSummary = `已成功上传 ${succeededFolders.size} 个文件夹（${uploadedCount} 张），${failedFolders.size} 个失败：${failedList}${skippedNote}`;
+      if (els.productSelectionSummary) {
+        els.productSelectionSummary.textContent = `已上传 ${succeededFolders.size} 个文件夹，${failedFolders.size} 个失败`;
+      }
+      setProductUploadStatus(partialSummary, "error");
+    } else {
+      const firstError = Array.from(failedFolders.values())[0] || "上传失败";
+      setProductUploadStatus(`上传失败：${firstError}`, "error");
+      throw new Error(firstError);
+    }
   } finally {
+    state.uploadingProductFolders = false;
+    setProductUploadProgress({ active: false, percent: 0, text: "" });
     if (els.uploadProductFolderButton) {
       els.uploadProductFolderButton.disabled = false;
       els.uploadProductFolderButton.textContent = originalText;
@@ -5260,6 +5616,69 @@ if (els.deleteSelectedProductFoldersButton) {
 }
 if (els.productFolderUploadInput) {
   els.productFolderUploadInput.addEventListener("change", () => uploadProductFolder().catch(showError));
+}
+const productDropzone = ensureProductUploadDropzone();
+if (productDropzone) {
+  let dragDepth = 0;
+  const setDropzoneTitle = (isDragOver) => {
+    const titleEl = productDropzone.querySelector("[data-upload-title]");
+    if (!titleEl) return;
+    titleEl.textContent = isDragOver
+      ? "松开鼠标，立即批量上传原图文件夹"
+      : "把单个或多个商品文件夹直接拖到这里上传";
+  };
+  productDropzone.addEventListener("click", () => {
+    if (state.uploadingProductFolders) return;
+    els.productFolderUploadInput?.click();
+  });
+  productDropzone.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    if (state.uploadingProductFolders) return;
+    els.productFolderUploadInput?.click();
+  });
+  productDropzone.addEventListener("dragenter", (event) => {
+    event.preventDefault();
+    dragDepth += 1;
+    productDropzone.classList.add("is-dragover");
+    setDropzoneTitle(true);
+  });
+  productDropzone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    productDropzone.classList.add("is-dragover");
+    setDropzoneTitle(true);
+  });
+  productDropzone.addEventListener("dragleave", (event) => {
+    event.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 || !productDropzone.contains(event.relatedTarget)) {
+      dragDepth = 0;
+      productDropzone.classList.remove("is-dragover");
+      setDropzoneTitle(false);
+    }
+  });
+  productDropzone.addEventListener("drop", async (event) => {
+    event.preventDefault();
+    dragDepth = 0;
+    productDropzone.classList.remove("is-dragover");
+    setDropzoneTitle(false);
+    if (state.uploadingProductFolders) {
+      setProductUploadStatus("正在上传中，请稍候...", "");
+      return;
+    }
+    const syncRootEntries = Array.from(event.dataTransfer?.items || [])
+      .map((item) => (typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null))
+      .filter(Boolean);
+    setProductUploadStatus("正在读取拖入的文件夹...", "");
+    try {
+      const droppedEntries = await extractDroppedProductEntries(event.dataTransfer, syncRootEntries);
+      await uploadProductFolder(droppedEntries);
+    } catch (error) {
+      setProductUploadStatus(`读取或上传失败：${error?.message || "未知错误"}`, "error");
+      showError(error);
+    }
+  });
 }
 els.exportBatchImagegenButton.addEventListener("click", () => exportBatchImagegenJobs().catch(showError));
 if (els.arkAspectRatio) els.arkAspectRatio.addEventListener("change", renderProductionMetrics);
