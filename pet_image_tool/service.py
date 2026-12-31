@@ -58,6 +58,7 @@ from .model_presets import (
     MODEL_REAL_PHOTO_PROMPT,
     MODEL_REAL_PHOTO_STYLE_CONSTRAINTS,
     ModelPresetStore,
+    normalize_model_pose_prompt,
 )
 from .model_body_profiles import model_body_profile_prompt
 from .scene_presets import ScenePresetStore, import_recommended_scenes, _clean_scene_name
@@ -78,7 +79,7 @@ def _openai_account_gate(scope):
 OUTPUT_IMAGE_WIDTH = 2048
 OUTPUT_IMAGE_HEIGHT = 2048
 OUTPUT_IMAGE_SIZE_TEXT = f"{OUTPUT_IMAGE_WIDTH}x{OUTPUT_IMAGE_HEIGHT}px"
-IMAGEGEN_PROMPT_VERSION = "worn-pose-fur-boundary-v5.1.5-20261009"
+IMAGEGEN_PROMPT_VERSION = "worn-pose-fur-boundary-v5.1.6-20261231"
 SIDE_PROPORTION_REQUIRED_BACK_MODELS = {"长毛腊肠"}
 OUTPUT_COMPOSITION_POLICY = (
     "1:1 square high-resolution ecommerce image, dressed dog centered in the middle area, "
@@ -2012,6 +2013,7 @@ class PipelineService:
             model_prompt = ""
         model_prompt = PipelineService._sanitize_model_prompt_for_species(model_prompt, job)
         model_prompt = model_prompt.replace("后续生成的姿势、体型和画面比例必须跟随当前同视角目标模特锚点；穿着参考图只负责衣服", "目标模特锚点只负责身份、毛色和体型比例；姿势、朝向和拍摄角度跟随当前同视角实拍穿着原图")
+        model_prompt = normalize_model_pose_prompt(model_prompt)
         product_constraints = PipelineService._compact_prompt_context(
             f"{job.locked_params.get('rule_focus', '')} {job.locked_params.get('rule_constraints', '')}",
             limit=None,
@@ -2076,6 +2078,7 @@ class PipelineService:
             "[2. REFERENCE PRIORITY - higher lines override lower lines]",
             reference_rule,
             reference_map,
+            PipelineService._reference_conflict_resolution_rule(species_terms["en"]),
             PipelineService._composition_master_guard(
                 job,
                 garment_image=garment_image,
@@ -2120,6 +2123,18 @@ class PipelineService:
             f"Reject if Image 1 identity or anatomical proportions change, or current_worn_reference pose/camera perspective changes; if {garment_image} design/coverage changes; if pet fur or coat color appears inside solid garment panels; if any shoulder/armhole junction floats, splits or exposes an unintended fur gap; if opening the central belly removes the side or back skirt panels; or if D-ring count is wrong.",
         ]
         return "\n".join(part.strip() for part in parts if part.strip())
+
+    @staticmethod
+    def _reference_conflict_resolution_rule(species_en: str) -> str:
+        return (
+            "Conflict resolution when the references cannot all be satisfied at once (higher item wins): "
+            f"1) Image 1 target {species_en} identity and anatomical proportions; "
+            "2) current_worn_reference garment design: colors, materials, graphics, their panel positions and coverage relative to the neck, chest, belly, hips and legs; "
+            "3) current_worn_reference posture, facing direction and camera angle; "
+            "4) the literal 2D garment outline drawn around the source pet. "
+            f"A lower item always yields: re-drape and re-fit the garment around the target {species_en} instead of reshaping the pet. "
+            "If Image 1 shows a different sitting/standing posture than current_worn_reference, take only body proportions from Image 1 and rebuild the posture from current_worn_reference."
+        )
 
     @staticmethod
     def _imagegen_reference_map(reference_images: list[dict]) -> str:
@@ -2268,20 +2283,20 @@ class PipelineService:
     def _current_worn_view_rule(view: str) -> str:
         if view == "front":
             return (
-                "Current view: front. Use current_worn_reference only for garment fit, chest/front closure, collar, sleeves, hem and visible print. "
+                "Current view: front. Front garment details come from current_worn_reference: fit, chest/front closure, collar, sleeves, hem and visible print. "
                 "Do not infer D-rings, leash holes, back bows, back patches or back prints from an unseen angle."
             )
         if view == "back":
             return (
-                "Current view: back. Use current_worn_reference only for garment fit, print, D-ring, leash hole, hood back, spine line and hem. "
+                "Current view: back. Back garment details come from current_worn_reference: fit, print, D-ring, leash hole, hood back, spine line and hem. "
                 "Do not infer front details from an unseen angle."
             )
         if view == "side":
             return (
-                "Current view: side. Use current_worn_reference only for garment length, hem, sleeve opening, fit and details actually visible from this side. "
+                "Current view: side. Side garment details come from current_worn_reference: garment length, hem, sleeve opening, fit and details actually visible from this side. "
                 "Do not borrow, complete or relocate details from unseen front or back angles."
             )
-        return "Current-view garment rule: follow current_worn_reference only."
+        return "Current-view garment rule: garment details come from current_worn_reference."
 
     @staticmethod
     def _garment_coverage_guard(job) -> str:

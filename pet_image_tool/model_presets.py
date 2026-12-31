@@ -266,8 +266,21 @@ def _model_pose_prompt(view_images: dict[str, str]) -> str:
     return (
         "专属模特锚点已提供："
         + "、".join(available)
-        + "；后续生成必须以这些原始模特图锚定同一只宠物的脸型、耳朵、毛色、体型、身长、腿长、毛发质感和站坐姿态，缺失视角按最接近的已提供锚点自然补足"
+        + MODEL_POSE_ANCHOR_SENTENCE
     )
+
+
+# 旧版锚点句把“站坐姿态”也交给模特图，和“姿势跟随同视角穿着原图”冲突（2026-12-31 修正）。
+LEGACY_MODEL_POSE_ANCHOR_SENTENCE = "；后续生成必须以这些原始模特图锚定同一只宠物的脸型、耳朵、毛色、体型、身长、腿长、毛发质感和站坐姿态，缺失视角按最接近的已提供锚点自然补足"
+MODEL_POSE_ANCHOR_SENTENCE = (
+    "；后续生成必须以这些原始模特图锚定同一只宠物的脸型、耳朵、毛色、体型、身长、腿长和毛发质感，缺失视角按最接近的已提供锚点自然补足；"
+    "锚点图里的站姿或坐姿只用于看清身体比例，实际姿势、朝向和拍摄角度一律跟随同视角穿着原图"
+)
+
+
+def normalize_model_pose_prompt(text: str) -> str:
+    """把已入库模特 Prompt 中的旧版锚点句替换为新版，无需改写各模特 manifest。"""
+    return (text or "").replace(LEGACY_MODEL_POSE_ANCHOR_SENTENCE, MODEL_POSE_ANCHOR_SENTENCE)
 
 
 def build_model_negative_prompt(model_name: str) -> str:

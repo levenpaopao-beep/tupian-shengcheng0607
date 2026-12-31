@@ -98,10 +98,14 @@ class PromptV6Tests(unittest.TestCase):
         legacy = "Use case: product-mockup\n[1. TASK AND OUTPUT]\nPreserve genuine garment fleece."
         prompt = build_v6_prompt(job, refs, legacy_prompt=legacy)
         self.assertNotIn("Use case: product-mockup", prompt)
-        self.assertIn("[0. NATURAL REALISM, MULTI-PART GARMENT & SERIES SCALE ANCHOR]", prompt)
+        self.assertIn("[5b. NATURAL REALISM, MULTI-PART GARMENT & SERIES SCALE]", prompt)
         self.assertIn("NEVER delete a hood or fleece collar", prompt)
         self.assertIn("NEVER replace a sherpa/fleece hood's material", prompt)
         self.assertIn("Preserve genuine garment fleece.", prompt)
+        # 不再写死某一款的白色羊羔绒帽/条纹针织描述
+        self.assertNotIn("white sherpa", prompt)
+        self.assertNotIn("striped", prompt)
+        self.assertIn("add none that Image 2 does not show", prompt)
 
         anchored = append_series_scale_anchor(
             prompt,
@@ -110,10 +114,14 @@ class PromptV6Tests(unittest.TestCase):
             garment_image_index=2,
             target_view="side",
         )
-        self.assertIn("[8. SERIES SCALE, CAMERA, LIGHTING & GARMENT LOCK — Image 4]", anchored)
+        self.assertIn("[8. SERIES SCALE, CAMERA & LIGHTING RULER — Image 4]", anchored)
         self.assertIn("CRITICAL ANGLE SEPARATION (TRUE SIDE PROFILE)", anchored)
         self.assertIn("Visual pet size lock", anchored)
-        self.assertIn("Lighting & garment lock", anchored)
+        self.assertIn("Image 4 has zero authority over the garment", anchored)
+        self.assertIn("only permitted exception", anchored)
+        self.assertNotIn("garment-material ruler", anchored)
+        self.assertNotIn("garment materials/colors of Image 4", anchored)
+        self.assertNotIn("eye-level height", anchored)
 
     def test_service_dual_version_dispatch_and_series_anchor_chaining(self):
         if sys.version_info < (3, 10):
@@ -163,12 +171,12 @@ class PromptV6Tests(unittest.TestCase):
             self.assertEqual(res["generated"], 3)
             self.assertEqual(calls[0]["output"], "out_front.jpg")
             self.assertEqual(len(calls[0]["refs"]), 3)
-            self.assertNotIn("SERIES SCALE, CAMERA, LIGHTING & GARMENT LOCK", calls[0]["prompt"])
+            self.assertNotIn("SERIES SCALE, CAMERA & LIGHTING RULER", calls[0]["prompt"])
 
             for follower in calls[1:]:
                 self.assertEqual(len(follower["refs"]), 4)
                 self.assertEqual(follower["refs"][-1], "out_front.jpg")
-                self.assertIn("[8. SERIES SCALE, CAMERA, LIGHTING & GARMENT LOCK — Image 4]", follower["prompt"])
+                self.assertIn("[8. SERIES SCALE, CAMERA & LIGHTING RULER — Image 4]", follower["prompt"])
 
             # Verify legacy v5.1.5 fingerprint stays distinct from v6.0
             legacy_job = _sample_job(view="front")
@@ -228,6 +236,55 @@ class PromptV6Tests(unittest.TestCase):
             for view_key in ("standing_front", "standing_side", "sitting_front", "sitting_side", "sitting_back", "front", "side", "back"):
                 self.assertIn(view_key, item.view_images or {})
                 self.assertTrue(item.view_images[view_key].exists())
+
+    def test_prompt_conflict_fixes_20261231(self):
+        """审查报告第 1/4/5/6 条：姿势控制权不再互相打架。"""
+        if sys.version_info < (3, 10):
+            self.skipTest("Full service import requires Python 3.10+")
+        from pet_image_tool.model_presets import (
+            LEGACY_MODEL_POSE_ANCHOR_SENTENCE,
+            build_model_positive_prompt,
+        )
+        from pet_image_tool.service import PipelineService
+
+        legacy_model_prompt = (
+            "查理王小猎犬，固定狗狗模特，品种：查理王小猎犬，专属模特锚点已提供：站立正面、坐姿背面"
+            + LEGACY_MODEL_POSE_ANCHOR_SENTENCE
+            + "，保持五官一致"
+        )
+        new_model_prompt = build_model_positive_prompt(
+            "查理王小猎犬", "dog", "查理王小猎犬", "", view_images={"standing_front": "a.png", "sitting_back": "b.png"}
+        )
+        self.assertNotIn("站坐姿态", new_model_prompt)
+        self.assertIn("姿势、朝向和拍摄角度一律跟随同视角穿着原图", new_model_prompt)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            paths = {}
+            for name in ("model", "scene", "wf", "ws", "wb"):
+                paths[name] = tmp_dir / f"{name}.png"
+                paths[name].write_bytes(b"fake")
+            for view in ("front", "side", "back"):
+                job = _sample_job(view=view, model_breed="查理王小猎犬", model_label="查理王小猎犬")
+                job.input_images = {"model_front": str(paths["wf"]), "model_side": str(paths["ws"]), "model_back": str(paths["wb"])}
+                job.locked_params["model_view_reference"] = str(paths["model"])
+                job.locked_params["scene_background"] = str(paths["scene"])
+                job.locked_params["model_positive_prompt"] = legacy_model_prompt
+                for version in ("v5.1.5", "v6.0"):
+                    prompt = PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version=version)["prompt"]
+                    # 1. 已入库模特的旧句也会被替换，不再要求模特图锁定站坐姿态
+                    self.assertNotIn("站坐姿态", prompt)
+                    # 4. 有明确的让步顺序，且位于参考图优先级段
+                    self.assertIn("Conflict resolution when the references cannot all be satisfied", prompt)
+                    self.assertLess(prompt.index("Conflict resolution"), prompt.index("[4. GARMENT FIDELITY]"))
+                    # 6. 视角规则不再用排他的 only
+                    self.assertNotIn("Use current_worn_reference only for", prompt)
+                    if version == "v6.0":
+                        # 5. 构图偏好段不再置顶，放在第 5 段之后、第 6 段之前
+                        self.assertTrue(prompt.startswith("[1. TASK AND OUTPUT]"))
+                        self.assertLess(prompt.index("[5. TARGET PET AND POSE]"), prompt.index("[5b. NATURAL REALISM"))
+                        self.assertLess(prompt.index("[5b. NATURAL REALISM"), prompt.index("[6. SCENE, LIGHTING AND COMPOSITION]"))
+                        self.assertNotIn("occupying a consistent ~55%-65%", prompt)
 
 
 if __name__ == "__main__":
