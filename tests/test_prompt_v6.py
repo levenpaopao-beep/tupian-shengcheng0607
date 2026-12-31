@@ -181,6 +181,54 @@ class PromptV6Tests(unittest.TestCase):
             pkg_legacy.write_text(json.dumps(legacy_item, ensure_ascii=False) + "\n", encoding="utf-8")
             self.assertNotEqual(_generation_fingerprints(pkg_legacy), _generation_fingerprints(pkg))
 
+    def test_cavalier_king_charles_body_profile_and_five_pose_preset(self):
+        from PIL import Image
+        from pet_image_tool.model_body_profiles import model_body_profile_prompt
+        from pet_image_tool.model_presets import ModelPresetStore
+
+        front_rule = model_body_profile_prompt("查理王小猎犬", "查理王小猎犬", "front")
+        back_rule = model_body_profile_prompt("查理王小猎犬", "查理王小猎犬", "back")
+        self.assertIn("专属体型锁定（查理王小猎犬）", front_rule)
+        self.assertNotIn("背面专属：", front_rule)
+        self.assertIn("专属体型锁定（查理王小猎犬）", back_rule)
+        self.assertIn("背面专属：", back_rule)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            pose_files = {}
+            for key in ("standing_front", "standing_side", "sitting_front", "sitting_side", "sitting_back"):
+                p = tmp_dir / f"{key}.png"
+                Image.new("RGB", (64, 64), (255, 255, 255)).save(p)
+                pose_files[key] = p
+
+            store = ModelPresetStore()
+            model_root = tmp_dir / "models"
+            preset = store.save(
+                model_root=model_root,
+                model_name="查理王小猎犬",
+                species="dog",
+                breed="查理王小猎犬",
+                note="布伦海姆红白花",
+                reference_image=pose_files["standing_front"],
+                standing_front_image=pose_files["standing_front"],
+                standing_side_image=pose_files["standing_side"],
+                sitting_front_image=pose_files["sitting_front"],
+                sitting_side_image=pose_files["sitting_side"],
+                sitting_back_image=pose_files["sitting_back"],
+                overwrite=True,
+            )
+            self.assertEqual(preset.model_id, "查理王小猎犬")
+            loaded = store.load_all(model_root)
+            self.assertEqual(len(loaded), 1)
+            item = loaded[0]
+            self.assertEqual(item.model_id, "查理王小猎犬")
+            self.assertEqual(item.breed, "查理王小猎犬")
+            self.assertEqual(item.species, "dog")
+            self.assertTrue(item.thumbnail_image.exists())
+            for view_key in ("standing_front", "standing_side", "sitting_front", "sitting_side", "sitting_back", "front", "side", "back"):
+                self.assertIn(view_key, item.view_images or {})
+                self.assertTrue(item.view_images[view_key].exists())
+
 
 if __name__ == "__main__":
     unittest.main()
