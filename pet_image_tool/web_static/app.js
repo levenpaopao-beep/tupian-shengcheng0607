@@ -2964,7 +2964,7 @@ async function exportBatchImagegenJobs() {
           engine,
           provider: selectedModelSelection().provider,
           arkModel: selectedModelSelection().arkModel,
-          promptVersion: els.promptVersionSelect?.value || "v6.0",
+          promptVersion: els.promptVersionSelect?.value || "v6.3",
           arkSize: selectedArkSize(),
           aspectRatio: els.arkAspectRatio?.value || "1:1",
           outputRoot: els.imagegenOutputRoot.value.trim(),
@@ -3016,7 +3016,7 @@ function confirmImagegenSubmission() {
     ["出图角度", views.map((view) => OUTPUT_VIEW_LABELS[view] || view).join("、") || "-"],
     ["预计图片", `共 ${total} 张`],
     ["生图模型", selectedModelSelection().label],
-    ["提示词版本", els.promptVersionSelect?.selectedOptions?.[0]?.textContent || "自然真实新版（v6.0）"],
+    ["提示词版本", els.promptVersionSelect?.selectedOptions?.[0]?.textContent || "防漂移修复版（v6.3）"],
     ["预估费用", isOpenAIProvider(selectedImageProvider()) ? "待确认，以 OpenAI 实际账单为准" : state.referenceUnitPriceCents > 0
       ? `¥${((total * state.referenceUnitPriceCents) / 100).toFixed(2)}（${total} 张 × ¥${(state.referenceUnitPriceCents / 100).toFixed(2)}）`
       : "参考单价待管理员设置"],
@@ -4693,7 +4693,7 @@ async function regenerateReviewItems() {
         engine,
         provider: selectedModelSelection().provider,
         arkModel: selectedModelSelection().arkModel,
-        promptVersion: els.promptVersionSelect?.value || "v6.0",
+        promptVersion: els.promptVersionSelect?.value || "v6.3",
         arkSize: selectedArkSize(),
         aspectRatio: els.arkAspectRatio?.value || "1:1",
         outputRoot: els.imagegenOutputRoot?.value || "",

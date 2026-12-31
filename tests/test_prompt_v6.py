@@ -22,8 +22,10 @@ def _load_prompt_v6():
 
 _p6 = _load_prompt_v6()
 IMAGEGEN_PROMPT_VERSION_V6 = _p6.IMAGEGEN_PROMPT_VERSION_V6
+IMAGEGEN_PROMPT_VERSION_V63 = _p6.IMAGEGEN_PROMPT_VERSION_V63
 PROMPT_VERSION_LEGACY_KEY = _p6.PROMPT_VERSION_LEGACY_KEY
 PROMPT_VERSION_V6_KEY = _p6.PROMPT_VERSION_V6_KEY
+PROMPT_VERSION_V63_KEY = _p6.PROMPT_VERSION_V63_KEY
 append_series_scale_anchor = _p6.append_series_scale_anchor
 build_v6_prompt = _p6.build_v6_prompt
 is_v6_prompt_version = _p6.is_v6_prompt_version
@@ -82,10 +84,14 @@ class PromptV6Tests(unittest.TestCase):
         self.assertEqual(normalize_prompt_version("unknown"), PROMPT_VERSION_LEGACY_KEY)
         self.assertEqual(normalize_prompt_version("v5.1.5"), PROMPT_VERSION_LEGACY_KEY)
         self.assertEqual(normalize_prompt_version("v6.0"), PROMPT_VERSION_V6_KEY)
+        self.assertEqual(normalize_prompt_version("v6.3"), PROMPT_VERSION_V63_KEY)
         self.assertEqual(normalize_prompt_version(IMAGEGEN_PROMPT_VERSION_V6), PROMPT_VERSION_V6_KEY)
+        self.assertEqual(normalize_prompt_version(IMAGEGEN_PROMPT_VERSION_V63), PROMPT_VERSION_V63_KEY)
         self.assertTrue(is_v6_prompt_version(IMAGEGEN_PROMPT_VERSION_V6))
+        self.assertTrue(is_v6_prompt_version(IMAGEGEN_PROMPT_VERSION_V63))
         self.assertFalse(is_v6_prompt_version("worn-pose-fur-boundary-v5.1.5-20261009"))
         self.assertEqual(prompt_version_label(IMAGEGEN_PROMPT_VERSION_V6), "v6.0")
+        self.assertEqual(prompt_version_label(IMAGEGEN_PROMPT_VERSION_V63), "v6.3")
         self.assertEqual(prompt_version_label("worn-pose-fur-boundary-v5.1.5-20261009"), "v5.1.5")
 
     def test_v6_preserves_legacy_garment_guards_and_adds_natural_hood_protection(self):
@@ -146,7 +152,7 @@ class PromptV6Tests(unittest.TestCase):
                 job.input_images = {"model_front": str(worn_f), "model_side": str(worn_s), "model_back": str(worn_b)}
                 job.locked_params["model_view_reference"] = str(model_img)
                 job.locked_params["scene_background"] = str(scene_img)
-                rows.append(PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version="v6.0"))
+                rows.append(PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version="v6.3"))
 
             pkg = tmp_dir / "pkg_v6.jsonl"
             pkg.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
@@ -246,6 +252,7 @@ class PromptV6Tests(unittest.TestCase):
             build_model_positive_prompt,
         )
         from pet_image_tool.service import PipelineService
+        from pet_image_tool.web_app import _generation_fingerprints
 
         legacy_model_prompt = (
             "查理王小猎犬，固定狗狗模特，品种：查理王小猎犬，专属模特锚点已提供：站立正面、坐姿背面"
@@ -270,21 +277,44 @@ class PromptV6Tests(unittest.TestCase):
                 job.locked_params["model_view_reference"] = str(paths["model"])
                 job.locked_params["scene_background"] = str(paths["scene"])
                 job.locked_params["model_positive_prompt"] = legacy_model_prompt
-                for version in ("v5.1.5", "v6.0"):
-                    prompt = PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version=version)["prompt"]
-                    # 1. 已入库模特的旧句也会被替换，不再要求模特图锁定站坐姿态
-                    self.assertNotIn("站坐姿态", prompt)
-                    # 4. 有明确的让步顺序，且位于参考图优先级段
-                    self.assertIn("Conflict resolution when the references cannot all be satisfied", prompt)
-                    self.assertLess(prompt.index("Conflict resolution"), prompt.index("[4. GARMENT FIDELITY]"))
-                    # 6. 视角规则不再用排他的 only
-                    self.assertNotIn("Use current_worn_reference only for", prompt)
-                    if version == "v6.0":
+                for version in ("v5.1.5", "v6.0", "v6.3"):
+                    pkg_item = PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version=version)
+                    prompt = pkg_item["prompt"]
+                    if version == "v6.3":
+                        # 1. 已入库模特的旧句也会被替换，不再要求模特图锁定站坐姿态
+                        self.assertNotIn("站坐姿态", prompt)
+                        # 4. 有明确的让步顺序，且位于参考图优先级段
+                        self.assertIn("Conflict resolution when the references cannot all be satisfied", prompt)
+                        self.assertLess(prompt.index("Conflict resolution"), prompt.index("[4. GARMENT FIDELITY]"))
+                        # 6. 视角规则不再用排他的 only
+                        self.assertNotIn("Use current_worn_reference only for", prompt)
                         # 5. 构图偏好段不再置顶，放在第 5 段之后、第 6 段之前
                         self.assertTrue(prompt.startswith("[1. TASK AND OUTPUT]"))
                         self.assertLess(prompt.index("[5. TARGET PET AND POSE]"), prompt.index("[5b. NATURAL REALISM"))
                         self.assertLess(prompt.index("[5b. NATURAL REALISM"), prompt.index("[6. SCENE, LIGHTING AND COMPOSITION]"))
                         self.assertNotIn("occupying a consistent ~55%-65%", prompt)
+                    elif version == "v6.0":
+                        # v6.0 保留原版置顶布局，供 A/B 对比
+                        self.assertTrue(prompt.startswith("[0. NATURAL REALISM, MULTI-PART GARMENT & SERIES SCALE ANCHOR]"))
+                        self.assertIn("Use current_worn_reference only for", prompt)
+                    else:
+                        # v5.1.5 保留纯原版
+                        self.assertTrue(prompt.startswith("Use case: product-mockup"))
+                        self.assertIn("Use current_worn_reference only for", prompt)
+
+            # 同一任务 3 个版本的防重指纹必须互不相同，A/B 对比不会被防重拦截
+            fp_v5 = _generation_fingerprints(
+                tmp_dir / "fp_v5.jsonl"
+                if False
+                else (lambda p: (p.write_text(json.dumps(PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version="v5.1.5"), ensure_ascii=False) + "\n", encoding="utf-8"), p)[1])(tmp_dir / "fp_v5.jsonl")
+            )
+            fp_v6 = _generation_fingerprints(
+                (lambda p: (p.write_text(json.dumps(PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version="v6.0"), ensure_ascii=False) + "\n", encoding="utf-8"), p)[1])(tmp_dir / "fp_v6.jsonl")
+            )
+            fp_v63 = _generation_fingerprints(
+                (lambda p: (p.write_text(json.dumps(PipelineService._imagegen_job_package_item(job, tmp_dir, prompt_version="v6.3"), ensure_ascii=False) + "\n", encoding="utf-8"), p)[1])(tmp_dir / "fp_v63.jsonl")
+            )
+            self.assertEqual(len({tuple(fp_v5), tuple(fp_v6), tuple(fp_v63)}), 3)
 
 
 if __name__ == "__main__":

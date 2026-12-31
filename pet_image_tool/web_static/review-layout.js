@@ -108,7 +108,7 @@
     const modelLabel = models.length ? models.map(item => item.label || item.name || modelSelectionKey(item)).join('、') : '未选模特';
     const sceneLabel = scenes.length ? scenes.map(item => item.label || item.name).join('、') : '未选场景';
     const engine = selectedModelSelection().label;
-    const promptVer = els.promptVersionSelect?.value === 'v5.1.5' ? 'Prompt v5.1.5' : 'Prompt v6.0';
+    const promptVer = `Prompt ${els.promptVersionSelect?.value || 'v6.3'}`;
     q('.command-selection').innerHTML = [
       ['models', modelLabel, '点击选择模特'],
       ['scenes', sceneLabel, '点击选择场景'],
@@ -126,10 +126,10 @@
     generateButton.textContent = count ? `开始出图（${count} 张）` : '开始出图';
     ratioSection.querySelectorAll('[data-ratio]').forEach(button=>{const active=button.dataset.ratio===els.arkAspectRatio.value;button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));});
   }
-  function snapshot() { return { models: new Set(state.selectedModels), scenes: new Set(state.selectedScenes), provider: selectedImageProvider(), model: els.arkModelInput.value, promptVersion: els.promptVersionSelect?.value || 'v6.0', ratio: els.arkAspectRatio.value, views: selectedOutputViews() }; }
+  function snapshot() { return { models: new Set(state.selectedModels), scenes: new Set(state.selectedScenes), provider: selectedImageProvider(), model: els.arkModelInput.value, promptVersion: els.promptVersionSelect?.value || 'v6.3', ratio: els.arkAspectRatio.value, views: selectedOutputViews() }; }
   function restore(saved) {
-    state.selectedModels = new Set(saved.models); state.selectedScenes = new Set(saved.scenes);
-    els.imageProviderSelect.value = saved.provider; els.arkModelInput.value = saved.model; if (els.promptVersionSelect) els.promptVersionSelect.value = saved.promptVersion || 'v6.0'; els.arkAspectRatio.value = saved.ratio;
+    state.selectedModels = new Set(saved.models); state.selectedScenes = new Set(state.selectedScenes);
+    els.imageProviderSelect.value = saved.provider; els.arkModelInput.value = saved.model; if (els.promptVersionSelect) els.promptVersionSelect.value = saved.promptVersion || 'v6.3'; els.arkAspectRatio.value = saved.ratio;
     els.outputViewInputs.forEach(input => { input.checked = saved.views.includes(input.value); }); state.selectedViews = new Set(saved.views);
     renderImageProviderStatus(); renderModels(); renderScenes(); renderProductionMetrics(); renderProductionReadiness(); refreshCompact();
   }

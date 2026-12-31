@@ -45,6 +45,8 @@ from .prepare import PreparedInputBundle, prepare_product_folder
 from .product_catalog import ProductCatalog
 from .prompt_v6 import (
     IMAGEGEN_PROMPT_VERSION_V6,
+    IMAGEGEN_PROMPT_VERSION_V63,
+    PROMPT_VERSION_V63_KEY,
     PROMPT_VERSION_V6_KEY,
     append_series_scale_anchor,
     build_v6_prompt,
@@ -79,7 +81,7 @@ def _openai_account_gate(scope):
 OUTPUT_IMAGE_WIDTH = 2048
 OUTPUT_IMAGE_HEIGHT = 2048
 OUTPUT_IMAGE_SIZE_TEXT = f"{OUTPUT_IMAGE_WIDTH}x{OUTPUT_IMAGE_HEIGHT}px"
-IMAGEGEN_PROMPT_VERSION = "worn-pose-fur-boundary-v5.1.6-20261231"
+IMAGEGEN_PROMPT_VERSION = "worn-pose-fur-boundary-v5.1.5-20261009"
 SIDE_PROPORTION_REQUIRED_BACK_MODELS = {"长毛腊肠"}
 OUTPUT_COMPOSITION_POLICY = (
     "1:1 square high-resolution ecommerce image, dressed dog centered in the middle area, "
@@ -1258,6 +1260,7 @@ class PipelineService:
                         anchor_view=anchor_view,
                         garment_image_index=garment_image_index,
                         target_view=str(row.get("view", "") or ""),
+                        prompt_version=str(row.get("prompt_version") or ""),
                     )
                     row["series_scale_anchor"] = str(anchor_ref_path)
                 if row_size and row_size != "2048x2048":
@@ -1873,7 +1876,8 @@ class PipelineService:
     ) -> dict:
         output_spec = output_spec or cls._image_output_spec()
         selected_prompt_version = normalize_prompt_version(prompt_version)
-        use_v6 = selected_prompt_version == PROMPT_VERSION_V6_KEY
+        use_v63 = selected_prompt_version == PROMPT_VERSION_V63_KEY
+        use_v6 = selected_prompt_version in {PROMPT_VERSION_V6_KEY, PROMPT_VERSION_V63_KEY}
         product_anchor_view = cls._product_anchor_view_for_model_view(job.view)
         material_profile = cls._infer_material_profile(job, input_root)
         correction_prompt = cls._review_correction_prompt(review_item or {})
@@ -1902,6 +1906,7 @@ class PipelineService:
             correction_prompt=correction_prompt,
             output_spec=output_spec,
             material_profile=material_profile,
+            apply_v63_fixes=use_v63,
         )
         prompt_text = (
             build_v6_prompt(
@@ -1910,6 +1915,7 @@ class PipelineService:
                 correction_prompt=correction_prompt,
                 output_spec=output_spec,
                 legacy_prompt=legacy_prompt_text,
+                prompt_version=selected_prompt_version,
             )
             if use_v6
             else legacy_prompt_text
@@ -1917,7 +1923,11 @@ class PipelineService:
         return {
             "job_id": job.job_id,
             "generation_engine": "imagegen",
-            "prompt_version": IMAGEGEN_PROMPT_VERSION_V6 if use_v6 else IMAGEGEN_PROMPT_VERSION,
+            "prompt_version": (
+                IMAGEGEN_PROMPT_VERSION_V63
+                if use_v63
+                else (IMAGEGEN_PROMPT_VERSION_V6 if use_v6 else IMAGEGEN_PROMPT_VERSION)
+            ),
             "output_width": output_spec["width"],
             "output_height": output_spec["height"],
             "output_aspect_ratio": output_spec["aspect_ratio"],
@@ -1988,6 +1998,8 @@ class PipelineService:
         correction_prompt: str = "",
         output_spec: dict | None = None,
         material_profile: dict | None = None,
+        *,
+        apply_v63_fixes: bool = True,
     ) -> str:
         output_spec = output_spec or PipelineService._image_output_spec()
         reference_map = PipelineService._imagegen_reference_map(reference_images)
@@ -2013,7 +2025,8 @@ class PipelineService:
             model_prompt = ""
         model_prompt = PipelineService._sanitize_model_prompt_for_species(model_prompt, job)
         model_prompt = model_prompt.replace("后续生成的姿势、体型和画面比例必须跟随当前同视角目标模特锚点；穿着参考图只负责衣服", "目标模特锚点只负责身份、毛色和体型比例；姿势、朝向和拍摄角度跟随当前同视角实拍穿着原图")
-        model_prompt = normalize_model_pose_prompt(model_prompt)
+        if apply_v63_fixes:
+            model_prompt = normalize_model_pose_prompt(model_prompt)
         product_constraints = PipelineService._compact_prompt_context(
             f"{job.locked_params.get('rule_focus', '')} {job.locked_params.get('rule_constraints', '')}",
             limit=None,
@@ -2078,13 +2091,13 @@ class PipelineService:
             "[2. REFERENCE PRIORITY - higher lines override lower lines]",
             reference_rule,
             reference_map,
-            PipelineService._reference_conflict_resolution_rule(species_terms["en"]),
+            PipelineService._reference_conflict_resolution_rule(species_terms["en"]) if apply_v63_fixes else "",
             PipelineService._composition_master_guard(
                 job,
                 garment_image=garment_image,
                 side_proportion_image=side_proportion_image,
             ),
-            PipelineService._current_worn_view_rule(job.view),
+            PipelineService._current_worn_view_rule(job.view, v63=apply_v63_fixes),
             f"{garment_image} current_worn_reference supplies garment, posture, facing direction and camera angle. Re-pose the Image 1 {species_terms['en']} accordingly while preserving target identity, coat and body proportions; never copy the source pet identity or body proportions.",
             f"{scene_image} scene_background supplies environment, props, light and atmosphere only. Replace the background behind the target pet posed according to current_worn_reference; it has zero authority over clothing, {species_terms['en']} identity, body proportions, pose, camera angle, framing or garment placement.",
             identity_isolation,
@@ -2280,7 +2293,24 @@ class PipelineService:
         return ""
 
     @staticmethod
-    def _current_worn_view_rule(view: str) -> str:
+    def _current_worn_view_rule(view: str, *, v63: bool = True) -> str:
+        if not v63:
+            if view == "front":
+                return (
+                    "Current view: front. Use current_worn_reference only for garment fit, chest/front closure, collar, sleeves, hem and visible print. "
+                    "Do not infer D-rings, leash holes, back bows, back patches or back prints from an unseen angle."
+                )
+            if view == "back":
+                return (
+                    "Current view: back. Use current_worn_reference only for garment fit, print, D-ring, leash hole, hood back, spine line and hem. "
+                    "Do not infer front details from an unseen angle."
+                )
+            if view == "side":
+                return (
+                    "Current view: side. Use current_worn_reference only for garment length, hem, sleeve opening, fit and details actually visible from this side. "
+                    "Do not borrow, complete or relocate details from unseen front or back angles."
+                )
+            return "Current-view garment rule: follow current_worn_reference only."
         if view == "front":
             return (
                 "Current view: front. Front garment details come from current_worn_reference: fit, chest/front closure, collar, sleeves, hem and visible print. "
